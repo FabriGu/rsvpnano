@@ -3015,6 +3015,68 @@ void DisplayManager::renderStatus(const String &title, const String &line1, cons
   flushScaledFrame(scale, virtualWidth, virtualHeight);
 }
 
+void DisplayManager::renderDefinition(const String &headword, const String &senseText,
+                                      int senseIndex, int senseCount) {
+  const String renderKey = "def|" + headword + "|" + String(senseIndex) + "/" +
+                           String(senseCount) + "|" + senseText + "|d:" +
+                           String(darkMode_ ? 1 : 0) + "|n:" + String(nightMode_ ? 1 : 0);
+  if (!initialized_ || renderKey == lastRenderKey_) {
+    return;
+  }
+  lastRenderKey_ = renderKey;
+
+  const int virtualWidth = kDisplayWidth;
+  const int virtualHeight = kDisplayHeight;
+  const int margin = 12;
+  const int maxWidth = std::max(1, virtualWidth - margin * 2);
+  const int lineStep = kTinyGlyphHeight * kTinyScale + 6;
+
+  clearVirtualBuffer(virtualWidth, virtualHeight);
+
+  const int glyphHeight = baseGlyphHeightForTypeface(effectiveReaderTypefaceForText(headword));
+  const int titleY = 36;
+  drawWordLine(headword, titleY, wordColor());
+  int y = titleY + glyphHeight + 18;
+
+  if (senseCount > 1) {
+    drawTinyTextCentered(String(senseIndex + 1) + " / " + String(senseCount), y, dimColor(),
+                         kTinyScale);
+    y += kTinyGlyphHeight * kTinyScale + 14;
+  }
+
+  // Greedy word-wrap of the definition into tiny centered lines.
+  const int bottomLimit = virtualHeight - margin - kTinyGlyphHeight * kTinyScale;
+  String line;
+  size_t i = 0;
+  while (i < senseText.length() && y <= bottomLimit) {
+    while (i < senseText.length() && senseText[i] == ' ') {
+      ++i;
+    }
+    const size_t start = i;
+    while (i < senseText.length() && senseText[i] != ' ') {
+      ++i;
+    }
+    if (i == start) {
+      break;
+    }
+    const String word = senseText.substring(start, i);
+    const String candidate = line.isEmpty() ? word : line + " " + word;
+    if (measureTinyTextWidth(candidate, kTinyScale) <= maxWidth || line.isEmpty()) {
+      line = candidate;
+    } else {
+      drawTinyTextCentered(line, y, focusColor(), kTinyScale);
+      y += lineStep;
+      line = word;
+    }
+  }
+  if (!line.isEmpty() && y <= bottomLimit) {
+    drawTinyTextCentered(line, y, focusColor(), kTinyScale);
+  }
+
+  drawBatteryBadge();
+  flushScaledFrame(1, virtualWidth, virtualHeight);
+}
+
 void DisplayManager::renderProgress(const String &title, const String &line1, const String &line2,
                                     int progressPercent) {
   progressPercent = std::max(-1, std::min(100, progressPercent));

@@ -98,6 +98,7 @@ private:
         UpdateConfirm,
         QuickSettings,
         QuickSync,
+        Dictionary,
         FocusTimerGenres,
         FocusTimerSession,
     };
@@ -239,6 +240,8 @@ private:
     void openArticlesMenu();
     void selectArticlesItem(uint32_t nowMs);
     void openQuickSettings(uint32_t nowMs);
+    void defineCurrentWord(uint32_t nowMs);
+    void pageDictionarySense(int delta);
     void selectQuickSettingsItem(uint32_t nowMs);
     void openQuickSync();
     void selectQuickSyncItem(uint32_t nowMs);
@@ -375,6 +378,7 @@ private:
     void renderSdCardRepairConfirm();
     void renderUpdateConfirm();
     void renderQuickSettings();
+    void renderDictionary();
     void renderQuickSync();
     void renderFocusTimerGenres();
     void renderFocusTimerSession();
@@ -492,6 +496,9 @@ private:
     size_t sdCardRepairConfirmSelectedIndex_ = 0;
     size_t updateConfirmSelectedIndex_ = 0;
     size_t quickSettingsSelectedIndex_ = 0;
+    std::vector<String> dictSenses_;
+    size_t dictSenseIndex_ = 0;
+    String dictHeadword_;
     size_t quickSyncSelectedIndex_ = 0;
     size_t focusTimerGenreSelectedIndex_ = 0;
     uint8_t standbyTimerIndex_ = 0;

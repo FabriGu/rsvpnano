@@ -113,6 +113,9 @@ class DisplayManager {
   void renderTextEntry(const String &title, const String &prompt, const String &value,
                        const String &helperText, const std::vector<Button> &buttons);
   void renderStatus(const String &title, const String &line1 = "", const String &line2 = "");
+  // Dictionary overlay: headword on top, "n/N" sense counter, wrapped definition.
+  void renderDefinition(const String &headword, const String &senseText, int senseIndex,
+                        int senseCount);
   void renderProgress(const String &title, const String &line1 = "", const String &line2 = "",
                       int progressPercent = -1);
   void renderLifeScreensaver(const std::vector<uint32_t> &cells, uint16_t columns, uint16_t rows,

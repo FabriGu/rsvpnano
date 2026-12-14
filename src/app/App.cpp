@@ -1,5 +1,7 @@
 #include "app/App.h"
 
+#include "text/Dictionary.h"
+
 #include <WiFi.h>
 #include <algorithm>
 #include <cstdio>
@@ -111,6 +113,7 @@ namespace {
         RestructuredMenuBooks,
         RestructuredMenuArticles,
         RestructuredMenuSettings,
+        RestructuredMenuSync,
         RestructuredMenuPowerOff,
         RestructuredMenuItemCount,
     };
@@ -172,6 +175,7 @@ namespace {
     };
 
     enum QuickSettingsItem : size_t {
+        QuickSettingsResume,
         QuickSettingsBrightness,
         QuickSettingsTheme,
         QuickSettingsFocusTimer,
@@ -1137,7 +1141,8 @@ bool App::handleMenuInput(const Input::Event& event, uint32_t nowMs) {
     }
 
     if (Input::hasControl(event.controls, Input::InputPrimary) && event.gesture == Input::Gesture::ShortPressed) {
-        if (menuScreen_ == MenuScreen::Main || menuScreen_ == MenuScreen::QuickSettings) {
+        if (menuScreen_ == MenuScreen::Main || menuScreen_ == MenuScreen::QuickSettings
+            || menuScreen_ == MenuScreen::Dictionary) {
             setState(AppState::Paused, nowMs);
         } else if (menuScreen_ == MenuScreen::QuickSync) {
             menuScreen_ = MenuScreen::QuickSettings;
@@ -1266,7 +1271,7 @@ void App::toggleMenuFromPowerButton(uint32_t nowMs) {
     }
 
     if (state_ == AppState::Menu) {
-        if (menuScreen_ == MenuScreen::Main) {
+        if (menuScreen_ == MenuScreen::Main || menuScreen_ == MenuScreen::Dictionary) {
             setState(AppState::Paused, nowMs);
         } else if (menuScreen_ == MenuScreen::QuickSync) {
             menuScreen_ = MenuScreen::QuickSettings;
@@ -2169,8 +2174,8 @@ bool App::handleTopEdgeMenuSwipe(const TouchEvent& event, uint32_t nowMs, int de
     pausedTouchIntent_ = TouchIntent::None;
     touchPlayHeld_ = false;
     resetReaderTapTracking();
-    openMainMenu(nowMs);
-    Serial.printf("[touch] top-edge menu swipe x=%u y=%u dy=%d\n", event.x, event.y, deltaY);
+    defineCurrentWord(nowMs);
+    Serial.printf("[touch] top-edge swipe -> define x=%u y=%u dy=%d\n", event.x, event.y, deltaY);
     return true;
 }
 
@@ -2323,6 +2328,17 @@ void App::applyMenuTouchGesture(const TouchEvent& event, uint32_t nowMs) {
     const int deltaY = static_cast<int>(pausedTouch_.lastY) - static_cast<int>(pausedTouch_.startY);
     const int absDeltaX = abs(deltaX);
     const int absDeltaY = abs(deltaY);
+
+    if (menuScreen_ == MenuScreen::Dictionary) {
+        if (absDeltaX >= static_cast<int>(kSwipeThresholdPx)
+            && absDeltaX > absDeltaY + static_cast<int>(kAxisBiasPx)) {
+            pageDictionarySense(deltaX < 0 ? 1 : -1);  // swipe left -> next sense
+        } else if (absDeltaX <= static_cast<int>(kTapSlopPx)
+                   && absDeltaY <= static_cast<int>(kTapSlopPx)) {
+            setState(AppState::Paused, nowMs);  // tap closes overlay
+        }
+        return;
+    }
 
     if (menuScreen_ == MenuScreen::TextEntry) {
         if (absDeltaX <= static_cast<int>(kTapSlopPx) && absDeltaY <= static_cast<int>(kTapSlopPx)) {
@@ -2600,6 +2616,9 @@ void App::moveMenuSelection(int direction) {
     } else if (menuScreen_ == MenuScreen::QuickSettings) {
         String selectedLabel = "Brightness";
         switch (quickSettingsSelectedIndex_) {
+        case QuickSettingsResume:
+            selectedLabel = "Resume reading";
+            break;
         case QuickSettingsBrightness:
             selectedLabel = "Brightness";
             break;
@@ -2638,6 +2657,9 @@ void App::moveMenuSelection(int direction) {
                 break;
             case RestructuredMenuSettings:
                 selectedLabel = uiText(UiText::Settings);
+                break;
+            case RestructuredMenuSync:
+                selectedLabel = "Sync";
                 break;
             case RestructuredMenuPowerOff:
                 selectedLabel = uiText(UiText::PowerOff);
@@ -2760,6 +2782,9 @@ void App::selectMenuItem(uint32_t nowMs) {
         case RestructuredMenuSettings:
             openSettings();
             return;
+        case RestructuredMenuSync:
+            openQuickSync();
+            return;
         case RestructuredMenuPowerOff:
             enterPowerOff(nowMs);
             return;
@@ -2834,6 +2859,9 @@ void App::selectArticlesItem(uint32_t nowMs) {
 
 void App::selectQuickSettingsItem(uint32_t nowMs) {
     switch (quickSettingsSelectedIndex_) {
+    case QuickSettingsResume:
+        setState(AppState::Paused, nowMs);
+        return;
     case QuickSettingsBrightness:
         cycleBrightness();
         return;
@@ -5785,6 +5813,8 @@ void App::renderMenu() {
         renderFocusTimerGenres();
     } else if (menuScreen_ == MenuScreen::FocusTimerSession) {
         renderFocusTimerSession();
+    } else if (menuScreen_ == MenuScreen::Dictionary) {
+        renderDictionary();
     } else {
         renderMainMenu();
     }
@@ -5800,6 +5830,7 @@ void App::renderMainMenu() {
     items.push_back("Articles");
     if (Board::Config::ENABLE_RESTRUCTURED_MENU) {
         items.push_back(uiText(UiText::Settings));
+        items.push_back("Sync");
         items.push_back(uiText(UiText::PowerOff));
         display_.renderMenu(items, menuSelectedIndex_);
         return;
@@ -5913,11 +5944,66 @@ void App::renderUpdateConfirm() {
 void App::renderQuickSettings() {
     std::vector<String> items;
     items.reserve(QuickSettingsItemCount);
+    items.push_back("Resume reading");
     items.push_back(String("Brightness: ") + String(currentBrightnessPercent()) + "%");
     items.push_back(String("Theme: ") + themeModeLabel());
     items.push_back("Focus Timer");
     items.push_back("Sync");
     display_.renderMenu(items, quickSettingsSelectedIndex_);
+}
+
+void App::defineCurrentWord(uint32_t nowMs) {
+    pausedTouch_.active = false;
+    pausedTouchIntent_ = TouchIntent::None;
+    touchPlayHeld_ = false;
+    wpmFeedbackVisible_ = false;
+    contextViewVisible_ = false;
+    resetReaderTapTracking();
+
+    const String word = reader_.currentWord();
+    if (!Dictionary::available() || word.isEmpty()) {
+        Serial.printf("[dict] skip (available=%d word='%s')\n", Dictionary::available() ? 1 : 0,
+                      word.c_str());
+        renderActiveReader(nowMs);  // consume the gesture, stay in the reader
+        return;
+    }
+
+    if (state_ == AppState::Playing) {
+        saveReadingPosition(true);
+    }
+
+    String resolved;
+    dictSenses_ = Dictionary::lookup(word, &resolved);
+    dictSenseIndex_ = 0;
+    dictHeadword_ = resolved.isEmpty() ? Dictionary::normalize(word) : resolved;
+    Serial.printf("[dict] '%s' -> '%s' senses=%u\n", word.c_str(), dictHeadword_.c_str(),
+                  static_cast<unsigned>(dictSenses_.size()));
+
+    menuScreen_ = MenuScreen::Dictionary;
+    setState(AppState::Menu, nowMs);  // triggers renderMenu() -> renderDictionary()
+}
+
+void App::pageDictionarySense(int delta) {
+    if (dictSenses_.size() <= 1) {
+        return;
+    }
+    const int n = static_cast<int>(dictSenses_.size());
+    int idx = (static_cast<int>(dictSenseIndex_) + delta) % n;
+    if (idx < 0) {
+        idx += n;
+    }
+    dictSenseIndex_ = static_cast<size_t>(idx);
+    renderDictionary();
+}
+
+void App::renderDictionary() {
+    if (dictSenses_.empty()) {
+        display_.renderDefinition(dictHeadword_, "No definition found.", 0, 1);
+        return;
+    }
+    display_.renderDefinition(dictHeadword_, dictSenses_[dictSenseIndex_],
+                              static_cast<int>(dictSenseIndex_),
+                              static_cast<int>(dictSenses_.size()));
 }
 
 void App::renderQuickSync() {
