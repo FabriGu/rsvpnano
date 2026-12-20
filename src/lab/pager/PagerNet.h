@@ -1,0 +1,58 @@
+#pragma once
+
+#include <Arduino.h>
+#include <WebServer.h>
+
+#include "lab/pager/core/ReconnectTimer.h"
+#include "net/WifiConnection.h"
+
+namespace lab::pager {
+
+constexpr const char *kHostName = "rsvp-bar";  // rsvp-bar.local
+constexpr uint16_t kHttpPort = 80;
+
+// Wi-Fi station, mDNS and the HTTP server for one Pager session.
+//
+// The firmware's net::connectStation turns the SDK's auto-reconnect off, so
+// this class owns reconnection: when the link has been down for
+// kReconnectAfterMs it asks the radio to join again, without blocking, and
+// keeps asking at that interval. When the link comes back mDNS is restarted
+// (it does not survive a reconnect) and, the first time, the server is started.
+class PagerNet {
+ public:
+  // Joins the network. Blocks for up to 15 s (net::connectStation). Returns
+  // whether it is connected; either way the radio is now on and this class
+  // owns it until stop().
+  bool connect(const String &ssid, const String &password, const net::WifiProgress &progress);
+
+  // Every loop: reconnect state machine, then server.handleClient(). Never blocks
+  // beyond what the WebServer needs to read one request.
+  void update(WebServer &server, uint32_t nowMs);
+
+  // Idempotent: server, mDNS and radio off.
+  void stop(WebServer &server);
+
+  bool started() const { return started_; }
+  bool online() const { return started_ && timer_.connected(); }
+  bool serverUp() const { return serverUp_; }
+  bool mdnsUp() const { return mdnsUp_; }
+  // The last address the bar had ("" until the first connection).
+  const String &ip() const { return ip_; }
+  int rssi() const;
+  // Times the link came back after a drop (the first connection is not one).
+  uint32_t reconnects() const { return timer_.reconnects() > 0 ? timer_.reconnects() - 1 : 0; }
+  uint32_t retries() const { return timer_.attempts(); }
+
+ private:
+  void bringUpServices(WebServer &server);
+
+  ReconnectTimer timer_;
+  String ssid_;
+  String password_;
+  String ip_;
+  bool started_ = false;
+  bool serverUp_ = false;
+  bool mdnsUp_ = false;
+};
+
+}  // namespace lab::pager
