@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "lab/core/MotionMath.h"
+#include "lab/core/Rng.h"
 #include "lab/lightbrush/core/ArcMap.h"
 #include "lab/lightbrush/core/ColumnPacer.h"
 #include "lab/lightbrush/core/LightBrushTuning.h"
@@ -66,6 +67,7 @@ struct SimOptions {
   bool biasKnown = true;          // false: the tracker is told the bias is zero
   Rot mount = identityRot();      // world -> chip frame
   uint32_t flushUs = 4000;        // pretend redraw time
+  float jitter = 0.0f;            // 0..1: sample spacing varies by this share either way
   float maxSeconds = 40.0f;
 };
 
@@ -98,8 +100,12 @@ SimResult simulate(const RateFn &rate, const SweepParams &params, const SimOptio
   tracker.beginGyro(params, options.biasKnown ? options.chipBias : Vec3{}, gravity, 0);
 
   SlitCommand onSlit;
+  lab::core::Rng rng(0xB0A7u);
+  double clockUs = 0.0;
   for (uint32_t i = 0;; ++i) {
-    const uint32_t tUs = static_cast<uint32_t>(static_cast<double>(i) * 1e6 / options.sampleHz);
+    // An uneven loop: each sample lands early or late by up to `jitter`.
+    const uint32_t tUs = static_cast<uint32_t>(clockUs);
+    clockUs += (1e6 / options.sampleHz) * (1.0 + static_cast<double>(options.jitter * rng.bipolar()));
     const float tSec = static_cast<float>(tUs) * 1e-6f;
     const Vec3 spin = rotate(options.mount, Vec3{0.0f, 0.0f, rate(tSec)});
     tracker.feedGyro(spin.x + options.chipBias.x, spin.y + options.chipBias.y, spin.z + options.chipBias.z, tUs);
@@ -354,6 +360,27 @@ void test_hand_tremor_does_not_flicker_or_reorder() {
   const SimResult stalled = simulate(shortSweep, paramsFor(kHelloColumns));
   TEST_ASSERT_EQUAL(SweepState::Stalled, stalled.state);
   TEST_ASSERT_TRUE(stalled.stats.durationMs < 1600);
+}
+
+void test_uneven_loop_timing_still_covers_every_column() {
+  // The main loop does not deliver samples on a grid: 90 Hz on average, each
+  // gap anywhere from about 4 to 18 ms, and a slow 9 ms redraw (the wide slit).
+  SimOptions options;
+  options.sampleHz = 90.0f;
+  options.jitter = 0.6f;
+  options.flushUs = 9000;
+  const SimResult steadyHand = simulate(steady(45.0f), paramsFor(kHelloColumns), options);
+  TEST_ASSERT_EQUAL(SweepState::Completed, steadyHand.state);
+  assertInOrderOnce(steadyHand.lit, kHelloColumns);
+  TEST_ASSERT_FLOAT_WITHIN(1.5f, 70.0f, steadyHand.stats.sweptDeg);
+
+  const SimResult unevenHand = simulate(unevenRate, paramsFor(kHelloColumns), options);
+  TEST_ASSERT_EQUAL(SweepState::Completed, unevenHand.state);
+  assertInOrderOnce(unevenHand.lit, kHelloColumns);
+
+  // The angle is integrated with the real time between samples, so the pass
+  // takes as long as a 70 degree sweep at 45 dps takes, grid or no grid.
+  TEST_ASSERT_UINT32_WITHIN(150, 1556, steadyHand.stats.durationMs);
 }
 
 void test_too_fast_sweep_skips_columns_and_never_queues() {
@@ -964,6 +991,7 @@ int main(int, char **) {
   RUN_TEST(test_other_direction_latches_and_starts_at_column_zero);
   RUN_TEST(test_pause_gates_to_black_and_return_swing_paints_nothing);
   RUN_TEST(test_hand_tremor_does_not_flicker_or_reorder);
+  RUN_TEST(test_uneven_loop_timing_still_covers_every_column);
   RUN_TEST(test_too_fast_sweep_skips_columns_and_never_queues);
   RUN_TEST(test_lead_keeps_columns_where_the_light_lands);
   RUN_TEST(test_constant_bias_produces_no_column_advance_while_still);
