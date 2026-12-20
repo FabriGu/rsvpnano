@@ -84,7 +84,9 @@ constexpr uint16_t kKillMarkMs = 180;     // hollow box where a walker died
 // --- Shake handling (red-team fixes) ----------------------------------------------
 // {peakG, crossings, minGapMs, maxGapMs, windowMs, refractoryMs, gravityTauMs, suspectG}
 // One tilt reversal makes at most two alternating crossings, so three are
-// needed: steering cannot fire a quake.
+// needed: steering cannot fire a quake. The detector is fed without the long
+// axis (feedQuakeDetector in BarCrawlInput.h), so steering cannot trip
+// suspectG either; with that axis in, every brisk tilt froze the hero.
 constexpr core::ShakeConfig kQuakeShake{0.6f, 3, 40, 200, 500, 800, 300, 0.3f};
 constexpr uint16_t kSuspectFreezeMs = 200;  // longest the hero is held while a shake may be starting
 constexpr int kHistoryEntries = 32;         // hero position history, one entry per sim step
@@ -107,6 +109,22 @@ constexpr uint16_t kSampleStaleMs = 500;    // no IMU sample for this long = sen
 constexpr uint16_t kResultTapGuardMs = 600; // a late poke tap must not restart the run
 constexpr uint16_t kPenaltyFlashMs = 1500;  // "+3" in the HUD after a death
 constexpr uint16_t kFooterNoteMs = 1200;    // "QUAKE NOT CHARGED"
+
+// --- Touch ------------------------------------------------------------------------
+// The panel reports one contact, and Input only reports a tap once the glass is
+// empty. A contact that stays down longer than this is a resting finger: it
+// can no longer poke, and the screens say taps are blocked until it lifts.
+// Above Input's own 300 ms tap limit, so a slow tap still pokes.
+constexpr uint16_t kTouchRestMs = 600;
+// No touch event for this long while a contact is open: the touch controller
+// dropped out without a release (Input gives up after 5 x 250 ms), so the
+// contact is forgotten instead of blocking taps for ever.
+constexpr uint16_t kTouchEventStaleMs = 1500;
+
+// --- Unattended run (a run keeps the device awake, so it must not last for ever) ---
+constexpr float kIdleTiltDeltaG = 0.04f;        // about 2.3 degrees: less than this is "not moved"
+constexpr uint32_t kIdleStillMs = 20000;        // tilt unchanged and no touch: the bar was put down
+constexpr uint32_t kIdleNoProgressMs = 120000;  // no corridor cleared and no touch: nobody is playing
 
 // --- Ghost (best run of this session, RAM only) -----------------------------------
 constexpr uint16_t kGhostSampleMs = 100;

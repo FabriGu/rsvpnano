@@ -4,16 +4,19 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "lab/barcrawl/core/BarCrawlBot.h"
 #include "lab/barcrawl/core/BarCrawlDaily.h"
 #include "lab/barcrawl/core/BarCrawlGame.h"
 #include "lab/barcrawl/core/BarCrawlGhost.h"
+#include "lab/barcrawl/core/BarCrawlInput.h"
 #include "lab/barcrawl/core/BarCrawlLane.h"
 #include "lab/barcrawl/core/BarCrawlTuning.h"
 #include "lab/barcrawl/core/CorridorGen.h"
 #include "lab/core/MotionMath.h"
 #include "lab/core/ShakeDetector.h"
+#include "lab/core/TouchGesture.h"
 
 // Host self-check for the Bar Crawl Lab mode (see the pick spec, "HOST
 // SELF-CHECK"). Everything here runs the same code the device runs.
@@ -881,7 +884,7 @@ void test_quake_shake_config_rejects_steering_and_accepts_a_flick() {
     ShakeDetector detector(kQuakeShake);
     uint32_t t = 0;
     for (; t < 1000; t += kSampleMs) {
-      TEST_ASSERT_FALSE(detector.feed(-0.5f, 0.0f, std::sqrt(1.0f - 0.25f), t));
+      TEST_ASSERT_FALSE(feedQuakeDetector(detector, -0.5f, 0.0f, std::sqrt(1.0f - 0.25f), t));
     }
     float from = -0.5f;
     for (int reversal = 0; reversal < 8; ++reversal) {
@@ -889,8 +892,9 @@ void test_quake_shake_config_rejects_steering_and_accepts_a_flick() {
       for (uint32_t local = 0; local < 600; local += kSampleMs, t += kSampleMs) {
         const float progress = local >= 150 ? 1.0f : 0.5f - 0.5f * std::cos(kPi * local / 150.0f);
         const float ax = from + (to - from) * progress;
-        TEST_ASSERT_FALSE_MESSAGE(detector.feed(ax, 0.0f, std::sqrt(1.0f - ax * ax), t),
-                                  "a tilt reversal fired the quake");
+        TEST_ASSERT_FALSE_MESSAGE(
+            feedQuakeDetector(detector, ax, 0.0f, std::sqrt(1.0f - ax * ax), t),
+            "a tilt reversal fired the quake");
       }
       from = to;
     }
@@ -901,20 +905,223 @@ void test_quake_shake_config_rejects_steering_and_accepts_a_flick() {
     ShakeDetector detector(kQuakeShake);
     uint32_t t = 0;
     for (; t < 1000; t += kSampleMs) {
-      detector.feed(0.3f, 0.0f, 0.95f, t);
+      feedQuakeDetector(detector, 0.3f, 0.0f, 0.95f, t);
     }
     bool fired = false;
     bool suspected = false;
     const uint32_t start = t;
     for (; t < start + 600 && !fired; t += kSampleMs) {
       const float flick = 0.9f * std::sin(2.0f * kPi * 5.0f * (t - start) / 1000.0f);
-      fired = detector.feed(0.3f, 0.0f, 0.95f + flick, t);
+      fired = feedQuakeDetector(detector, 0.3f, 0.0f, 0.95f + flick, t);
       suspected = suspected || detector.suspect(t);
     }
     TEST_ASSERT_TRUE_MESSAGE(fired, "an up-down flick did not fire the quake");
     TEST_ASSERT_TRUE(suspected);  // and the hero was being held while it built up
     TEST_ASSERT_TRUE(t - start <= 500);
   }
+}
+
+// Steering must not even look like the start of a shake: suspect() holds the
+// hero for up to kSuspectFreezeMs, and a hero that stalls on every dodge is a
+// dead control. The detector therefore never sees the long axis.
+void test_steering_never_trips_the_shake_suspect() {
+  using lab::core::ShakeDetector;
+  constexpr float kPi = 3.14159265f;
+  constexpr uint32_t kSampleMs = 8;
+  struct Steer {
+    float fromG;
+    float toG;
+    uint32_t rampMs;
+  };
+  const Steer steers[] = {
+      {0.0f, 0.5f, 200},   // darting across a lava the moment it goes low
+      {0.0f, 0.38f, 120},  // level to Med full tilt
+      {-0.5f, 0.5f, 150},  // full-lock reversals, fast to slow
+      {-0.5f, 0.5f, 200},
+      {-0.5f, 0.5f, 300},
+      {-0.5f, 0.5f, 450},
+      {-0.5f, 0.5f, 600},
+  };
+  // Held flat (gravity on Z) and held up to the face (gravity shared with Y),
+  // with 0.1 g of 9 Hz hand tremor on every axis.
+  for (float yShare : {0.0f, 0.7f}) {
+    for (const Steer &steer : steers) {
+      ShakeDetector mode(kQuakeShake);     // fed the way the mode feeds it
+      ShakeDetector allAxes(kQuakeShake);  // fed all three axes, as it used to be
+      int allAxesSuspectMs = 0;
+      for (uint32_t t = 0; t < 2700; t += kSampleMs) {
+        const uint32_t local = t < 1500 ? 0 : t - 1500;
+        const float progress =
+            local >= steer.rampMs ? 1.0f : 0.5f - 0.5f * std::cos(kPi * local / steer.rampMs);
+        const float tremor = 0.1f * std::sin(2.0f * kPi * 9.0f * t / 1000.0f);
+        const float along = steer.fromG + (steer.toG - steer.fromG) * progress;
+        const float across = std::sqrt(1.0f - along * along);
+        const float ax = along + tremor;
+        const float ay = across * yShare + tremor * 0.5f;
+        const float az = across * std::sqrt(1.0f - yShare * yShare) + tremor * 0.5f;
+
+        std::snprintf(gMessage, sizeof(gMessage), "steer %.2f -> %.2f g in %lu ms, t %lu",
+                      steer.fromG, steer.toG, static_cast<unsigned long>(steer.rampMs),
+                      static_cast<unsigned long>(t));
+        TEST_ASSERT_FALSE_MESSAGE(feedQuakeDetector(mode, ax, ay, az, t), gMessage);
+        TEST_ASSERT_FALSE_MESSAGE(mode.suspect(t), gMessage);
+        TEST_ASSERT_TRUE_MESSAGE(mode.lastHighPassG() < kQuakeShake.suspectG * 0.75f, gMessage);
+
+        allAxes.feed(ax, ay, az, t);
+        allAxesSuspectMs += allAxes.suspect(t) ? kSampleMs : 0;
+      }
+      // Why the long axis is left out: with it, every one of these froze the hero.
+      TEST_ASSERT_TRUE_MESSAGE(allAxesSuspectMs >= 100, gMessage);
+    }
+  }
+
+  // The flick still fires when the bar is held up to the face (across = Y).
+  {
+    ShakeDetector detector(kQuakeShake);
+    uint32_t t = 0;
+    for (; t < 1000; t += kSampleMs) {
+      feedQuakeDetector(detector, 0.3f, 0.67f, 0.67f, t);
+    }
+    bool fired = false;
+    const uint32_t start = t;
+    for (; t < start + 600 && !fired; t += kSampleMs) {
+      const float flick = 0.9f * std::sin(2.0f * kPi * 5.0f * (t - start) / 1000.0f);
+      fired = feedQuakeDetector(detector, 0.3f, 0.67f + flick, 0.67f, t);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(fired, "a flick across the bar (Y) did not fire the quake");
+  }
+
+  // An end-to-end shake is not a quake (the footer says "a flick").
+  {
+    ShakeDetector detector(kQuakeShake);
+    for (uint32_t t = 0; t < 2000; t += kSampleMs) {
+      const float shake = t < 1000 ? 0.0f : 0.9f * std::sin(2.0f * kPi * 5.0f * (t - 1000) / 1000.0f);
+      TEST_ASSERT_FALSE_MESSAGE(feedQuakeDetector(detector, shake, 0.0f, 1.0f, t),
+                                "an end-to-end shake fired the quake");
+      TEST_ASSERT_FALSE(detector.suspect(t));
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Touch: slow taps, resting fingers
+// ---------------------------------------------------------------------------
+
+void test_poke_release_and_resting_finger() {
+  using lab::core::TouchGesture;
+  using lab::core::TouchTracker;
+  // Above Input's own tap limit, or the slow-tap rule would add nothing.
+  TEST_ASSERT_TRUE(kTouchRestMs > 300);
+
+  // What Input calls a tap always pokes, even if the tracker missed the start.
+  TEST_ASSERT_TRUE(isPokeRelease(true, TouchGesture{}));
+  // Not a tap for Input (too slow), but the finger stayed put and lifted in time.
+  TouchTracker tracker;
+  tracker.start(300, 80, 1000);
+  tracker.move(304, 84);
+  TEST_ASSERT_TRUE(isPokeRelease(false, tracker.release(304, 84, 1000 + kTouchRestMs)));
+  // One millisecond longer is a finger that rested: lifting it is not a poke.
+  tracker.start(300, 80, 5000);
+  TEST_ASSERT_FALSE(isPokeRelease(false, tracker.release(300, 80, 5000 + kTouchRestMs + 1)));
+  // A quick swipe is not a poke.
+  tracker.start(300, 80, 9000);
+  TEST_ASSERT_FALSE(isPokeRelease(false, tracker.release(380, 80, 9100)));
+  // A release nobody tracked is not a poke.
+  TEST_ASSERT_FALSE(isPokeRelease(false, tracker.release(300, 80, 9200)));
+
+  // The "lift your thumb" state: only while a contact has outlasted a tap.
+  TEST_ASSERT_FALSE(touchRests(tracker, 20000));  // nothing down
+  tracker.start(40, 90, 20000);
+  TEST_ASSERT_FALSE(touchRests(tracker, 20000 + kTouchRestMs));  // could still be a tap
+  TEST_ASSERT_TRUE(touchRests(tracker, 20000 + kTouchRestMs + 1));
+  tracker.move(90, 95);  // a thumb that slides is still in the way
+  TEST_ASSERT_TRUE(touchRests(tracker, 26000));
+  tracker.release(90, 95, 26000);
+  TEST_ASSERT_FALSE(touchRests(tracker, 26001));
+  tracker.start(40, 90, 30000);
+  tracker.cancel();  // the touch controller dropped out
+  TEST_ASSERT_FALSE(touchRests(tracker, 40000));
+}
+
+// ---------------------------------------------------------------------------
+// Unattended run
+// ---------------------------------------------------------------------------
+
+void test_idle_watch_pauses_a_run_nobody_is_playing() {
+  constexpr uint32_t kFrame = 33;
+  // Put down flat: the tilt sits inside the dead zone with a little noise.
+  {
+    IdleWatch watch;
+    watch.reset(0.01f, 1000);
+    uint32_t t = 1000;
+    IdleVerdict verdict = IdleVerdict::Playing;
+    for (; verdict == IdleVerdict::Playing && t < 1000 + 2 * kIdleStillMs; t += kFrame) {
+      verdict = watch.update(0.01f + 0.01f * std::sin(t * 0.05f), t);
+    }
+    TEST_ASSERT_TRUE(verdict == IdleVerdict::Still);
+    TEST_ASSERT_UINT32_WITHIN(2 * kFrame, 1000 + kIdleStillMs, t);
+  }
+  // Left on a sloping table: a steady tilt outside the dead zone is just as idle.
+  {
+    IdleWatch watch;
+    watch.reset(0.2f, 0);
+    TEST_ASSERT_TRUE(watch.update(0.2f, kIdleStillMs - 1) == IdleVerdict::Playing);
+    TEST_ASSERT_TRUE(watch.update(0.2f, kIdleStillMs) == IdleVerdict::Still);
+  }
+  // A hand: the tilt keeps changing, corridors get cleared. Never idle.
+  {
+    IdleWatch watch;
+    watch.reset(0.0f, 0);
+    for (uint32_t t = 0; t < 10 * kIdleNoProgressMs; t += kFrame) {
+      if (t % 30000 < kFrame) {
+        watch.noteProgress(t);
+      }
+      const float tilt = 0.3f * std::sin(t * 0.002f);
+      TEST_ASSERT_TRUE(watch.update(tilt, t) == IdleVerdict::Playing);
+    }
+  }
+  // A slow, small wobble still counts once it adds up to kIdleTiltDeltaG.
+  {
+    IdleWatch watch;
+    watch.reset(0.0f, 0);
+    TEST_ASSERT_TRUE(watch.update(kIdleTiltDeltaG * 0.9f, kIdleStillMs - 100) == IdleVerdict::Playing);
+    TEST_ASSERT_TRUE(watch.update(kIdleTiltDeltaG * 1.1f, kIdleStillMs - 50) == IdleVerdict::Playing);
+    TEST_ASSERT_TRUE(watch.update(kIdleTiltDeltaG * 1.1f, kIdleStillMs + 50) == IdleVerdict::Playing);
+  }
+  // In a pocket: it moves all the time but never clears a corridor.
+  {
+    IdleWatch watch;
+    watch.reset(0.0f, 0);
+    uint32_t t = 0;
+    IdleVerdict verdict = IdleVerdict::Playing;
+    for (; verdict == IdleVerdict::Playing && t < 2 * kIdleNoProgressMs; t += kFrame) {
+      verdict = watch.update(0.4f * std::sin(t * 0.003f), t);
+    }
+    TEST_ASSERT_TRUE(verdict == IdleVerdict::NoProgress);
+    TEST_ASSERT_UINT32_WITHIN(2 * kFrame, kIdleNoProgressMs, t);
+  }
+  // A touch, a button or a flick restarts both clocks; so does resuming.
+  {
+    IdleWatch watch;
+    watch.reset(0.0f, 0);
+    watch.noteInput(kIdleStillMs - 1);
+    TEST_ASSERT_TRUE(watch.update(0.0f, 2 * kIdleStillMs - 2) == IdleVerdict::Playing);
+    TEST_ASSERT_TRUE(watch.update(0.0f, 2 * kIdleStillMs - 1) == IdleVerdict::Still);
+    watch.reset(0.0f, 2 * kIdleStillMs);
+    TEST_ASSERT_TRUE(watch.update(0.0f, 3 * kIdleStillMs - 1) == IdleVerdict::Playing);
+  }
+  // Across the millis() wrap.
+  {
+    IdleWatch watch;
+    watch.reset(0.0f, 0xFFFFFF00u);
+    TEST_ASSERT_TRUE(watch.update(0.0f, 0xFFFFFF00u + kIdleStillMs - 1) == IdleVerdict::Playing);
+    TEST_ASSERT_TRUE(watch.update(0.0f, 0xFFFFFF00u + kIdleStillMs) == IdleVerdict::Still);
+  }
+  // The unattended run is bounded well inside a battery charge, and a real
+  // run (the bot needs under 45 s a corridor) is never cut short.
+  TEST_ASSERT_TRUE(kIdleStillMs >= 10000 && kIdleStillMs <= 60000);
+  TEST_ASSERT_TRUE(kIdleNoProgressMs >= 90000 && kIdleNoProgressMs <= 300000);
+  TEST_ASSERT_TRUE(kIdleTiltDeltaG < kTiltDeadG);
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,6 +1287,56 @@ void test_daily_bookkeeping() {
   // No valid clock, no daily.
   TEST_ASSERT_FALSE(dailyAvailable(state, kNoDay));
   TEST_ASSERT_FALSE(recordDailyRun(state, kNoDay, 1000).scored);
+}
+
+// The local day moves back when the Lab's time zone is corrected (or after a
+// flight west), and when Set clock fixes an RTC that ran ahead. A run stored
+// a day or two "in the future" is still the scored one.
+void test_daily_survives_the_day_number_going_back() {
+  const int32_t day = 20800;
+  DailyState state;
+  state.day = day + 1;  // scored in the evening, stored under the UTC day
+  state.dayMs = 41200;
+  state.streak = 6;
+  state.bestMs = 39000;
+
+  // The zone is set: today is `day`. No second scored run, streak intact.
+  TEST_ASSERT_FALSE(dailyAvailable(state, day));
+  TEST_ASSERT_EQUAL_INT(6, currentStreak(state, day));
+  const DailyOutcome outcome = recordDailyRun(state, day, 30000);
+  TEST_ASSERT_FALSE(outcome.scored);
+  TEST_ASSERT_FALSE(outcome.newBest);
+  TEST_ASSERT_EQUAL_INT32(day + 1, state.day);
+  TEST_ASSERT_EQUAL_UINT16(6, state.streak);
+  TEST_ASSERT_EQUAL_UINT32(41200, state.dayMs);
+  TEST_ASSERT_EQUAL_UINT32(39000, state.bestMs);
+
+  // The stored day arrives: still that one run. The day after, the streak goes on.
+  TEST_ASSERT_FALSE(dailyAvailable(state, day + 1));
+  TEST_ASSERT_EQUAL_INT(6, currentStreak(state, day + 1));
+  TEST_ASSERT_TRUE(dailyAvailable(state, day + 2));
+  TEST_ASSERT_EQUAL_INT(6, currentStreak(state, day + 2));
+  TEST_ASSERT_TRUE(recordDailyRun(state, day + 2, 40000).scored);
+  TEST_ASSERT_EQUAL_UINT16(7, state.streak);
+
+  // The widest zone change (UTC+14 to UTC-12) moves the day back by two.
+  state.day = day + kMaxDaysAhead;
+  TEST_ASSERT_FALSE(dailyAvailable(state, day));
+  TEST_ASSERT_EQUAL_INT(7, currentStreak(state, day));
+
+  // Further ahead than any zone change: the clock was wrong when it was
+  // stored. It must not lock the daily until that date; the streak restarts.
+  state.day = day + kMaxDaysAhead + 1;
+  TEST_ASSERT_TRUE(dailyAvailable(state, day));
+  TEST_ASSERT_EQUAL_INT(0, currentStreak(state, day));
+  TEST_ASSERT_TRUE(recordDailyRun(state, day, 40000).scored);
+  TEST_ASSERT_EQUAL_INT32(day, state.day);
+  TEST_ASSERT_EQUAL_UINT16(1, state.streak);
+
+  // Nothing stored yet is never "ahead", even on day 0.
+  DailyState fresh;
+  TEST_ASSERT_TRUE(dailyAvailable(fresh, 0));
+  TEST_ASSERT_EQUAL_INT(0, currentStreak(fresh, 0));
 }
 
 void test_daily_and_practice_seeds() {
@@ -1365,9 +1622,13 @@ int main(int, char **) {
   RUN_TEST(test_unconfirmed_suspect_costs_only_the_short_freeze);
   RUN_TEST(test_rewind_never_puts_the_hero_somewhere_deadly);
   RUN_TEST(test_quake_shake_config_rejects_steering_and_accepts_a_flick);
+  RUN_TEST(test_steering_never_trips_the_shake_suspect);
+  RUN_TEST(test_poke_release_and_resting_finger);
+  RUN_TEST(test_idle_watch_pauses_a_run_nobody_is_playing);
   RUN_TEST(test_death_adds_exactly_3000_ms_and_restarts_the_corridor);
   RUN_TEST(test_long_frame_is_clamped_and_a_gap_pauses);
   RUN_TEST(test_daily_bookkeeping);
+  RUN_TEST(test_daily_survives_the_day_number_going_back);
   RUN_TEST(test_daily_and_practice_seeds);
   RUN_TEST(test_ghost_track);
   RUN_TEST(test_lane_codes_identity_by_shape_and_height);

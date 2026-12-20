@@ -20,7 +20,7 @@ struct TitleInfo {
   uint32_t dayMs = 0;
   Sensitivity sensitivity = Sensitivity::Med;
   bool soundOk = true;
-  const char *note = nullptr;  // one-off message (a failed save), in the focus colour
+  const char *note = nullptr;  // one-off message (a failed save, a resting finger), in the focus colour
 };
 
 struct RulerInfo {
@@ -56,6 +56,7 @@ struct ResultInfo {
   uint16_t streak = 0;
   uint16_t deaths = 0;
   String date;
+  const char *note = nullptr;  // one-off message (a resting finger), in the focus colour
 };
 
 // "41.2": seconds with tenths.
@@ -66,7 +67,9 @@ LanePalette lanePalette(DisplayManager &display);
 
 // Whole-screen draws; each ends with canvasFlush().
 void drawTitle(DisplayManager &display, const TitleInfo &title, const RulerInfo &ruler);
-void drawPaused(DisplayManager &display, const HudInfo &hud, const char *reason);
+// `reason` says why the run paused itself, `note` what is blocking the tap
+// (a resting finger); either may be null.
+void drawPaused(DisplayManager &display, const HudInfo &hud, const char *reason, const char *note);
 void drawResult(DisplayManager &display, const ResultInfo &result);
 void drawNoMotionSensor(DisplayManager &display);
 

@@ -219,12 +219,15 @@ void drawFooter(DisplayManager &display, const FooterInfo &footer) {
   }
 }
 
-void drawPaused(DisplayManager &display, const HudInfo &hud, const char *reason) {
+void drawPaused(DisplayManager &display, const HudInfo &hud, const char *reason, const char *note) {
   display.canvasClear();
   drawHud(display, hud);
   centered(display, "PAUSED - TAP TO RESUME - BOOT TO QUIT", 70, display.themeWord(), kTextScale);
   if (reason != nullptr && reason[0] != '\0') {
     centered(display, reason, 98, display.themeFocus(), kTextScale);
+  }
+  if (note != nullptr && note[0] != '\0') {
+    centered(display, note, 124, display.themeFocus(), kTextScale);
   }
   display.canvasFlush();
 }
@@ -275,6 +278,9 @@ void drawResult(DisplayManager &display, const ResultInfo &result) {
     centered(display, "DAILY NEEDS CLOCK - LAB > SET CLOCK", 96, focus, kTextScale);
   }
 
+  if (result.note != nullptr && result.note[0] != '\0') {
+    centered(display, result.note, 118, focus, kTextScale);
+  }
   centered(display, "TAP TO RUN AGAIN - BOOT FOR LAB LIST", 140, dim, kTextScale);
   display.canvasFlush();
 }

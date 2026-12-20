@@ -30,9 +30,22 @@ constexpr uint32_t practiceSeed(uint32_t entropy) {
   return ((entropy * 2654435761u) & 0x7FFFFFF0u) | 0x80000000u;
 }
 
+// The stored day can be ahead of today: the local day number moves back when
+// the Lab's "Time zone" row is corrected or travelled west with (UTC-12 to
+// UTC+14: at most this many days), and when Set clock fixes an RTC that ran
+// ahead. Such a run still counts: those corridors were scored and the streak
+// stands. A day further ahead than a zone change can explain is a clock that
+// was simply wrong; it must not lock the daily until that date arrives.
+constexpr int32_t kMaxDaysAhead = 2;
+
+// True when the stored scored run is on `today` or on a day just ahead of it.
+inline bool scoredTodayOrAhead(const DailyState &state, int32_t today) {
+  return state.day != kNoDay && state.day >= today && state.day <= today + kMaxDaysAhead;
+}
+
 // True when today's scored run is still to be played.
 inline bool dailyAvailable(const DailyState &state, int32_t today) {
-  return today != kNoDay && state.day != today;
+  return today != kNoDay && !scoredTodayOrAhead(state, today);
 }
 
 // The streak as of today: broken (0) once a whole day has been missed.
@@ -40,7 +53,7 @@ inline uint16_t currentStreak(const DailyState &state, int32_t today) {
   if (state.day == kNoDay || today == kNoDay) {
     return 0;
   }
-  return (state.day == today || state.day == today - 1) ? state.streak : 0;
+  return (state.day == today - 1 || scoredTodayOrAhead(state, today)) ? state.streak : 0;
 }
 
 // Call when a run that started as today's daily is completed. Only the first

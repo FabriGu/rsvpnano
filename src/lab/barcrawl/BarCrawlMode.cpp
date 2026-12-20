@@ -6,10 +6,12 @@
 // preferences, sound. Tuning lives in core/BarCrawlTuning.h and the on-device
 // tuning pass in docs/lab/bar-crawl.md.
 //
-// Controls: tilt runs, a tap pokes (Tapped only, so a resting thumb does
-// nothing), an up-down flick fires the charged quake. During a run BOOT
-// pauses and PWR is swallowed so a grip cannot quit; everywhere else the
-// buttons keep their Lab meaning.
+// Controls: tilt runs, a tap pokes, an up-down flick fires the charged quake.
+// The panel is single-touch and a tap is only seen once the glass is empty,
+// so a finger resting on it blocks every tap: each screen says so while one
+// does (touchRests). During a run BOOT pauses and PWR is swallowed so a grip
+// cannot quit; everywhere else the buttons keep their Lab meaning. A run
+// nobody is playing pauses itself (IdleWatch) so the device can go to standby.
 #include <Arduino.h>
 
 #include "display/DisplayManager.h"
@@ -18,6 +20,7 @@
 #include "lab/barcrawl/core/BarCrawlDaily.h"
 #include "lab/barcrawl/core/BarCrawlGame.h"
 #include "lab/barcrawl/core/BarCrawlGhost.h"
+#include "lab/barcrawl/core/BarCrawlInput.h"
 #include "lab/barcrawl/core/BarCrawlLane.h"
 #include "lab/barcrawl/core/BarCrawlTuning.h"
 #include "lab/core/MotionMath.h"
@@ -44,6 +47,12 @@ constexpr uint16_t kTitleFlickMs = 900;  // how long the title shows a recognise
 
 constexpr const char *kReasonStall = "PAUSED ITSELF AFTER A STALL";
 constexpr const char *kReasonSensor = "MOTION SENSOR STOPPED ANSWERING";
+constexpr const char *kReasonStill = "PAUSED ITSELF - THE BAR IS NOT MOVING";
+constexpr const char *kReasonNoProgress = "PAUSED ITSELF - NO PROGRESS FOR A WHILE";
+// Shown while a finger rests on the glass (see touchRests): the footer hint
+// has 27 characters, the full-width lines 43.
+constexpr const char *kHintLiftThumb = "LIFT THUMB - TAP TO POKE";
+constexpr const char *kNoteLiftThumb = "LIFT YOUR THUMB OFF THE GLASS, THEN TAP";
 
 enum class Screen : uint8_t { NoImu, Title, Run, Paused, Result };
 
@@ -53,7 +62,8 @@ class BarCrawlMode final : public Mode {
   const char *label() const override { return "Bar Crawl"; }
 
   // Awake for the whole run (nobody touches the screen while tilting), and
-  // for 30 s after the last touch or button elsewhere.
+  // for 30 s after the last touch or button elsewhere. A run cannot hold the
+  // device awake for ever: updateRun pauses one that nobody is playing.
   bool keepAwake() const override {
     return screen_ == Screen::Run ||
            static_cast<int32_t>(lastNowMs_ - lastInputMs_) < static_cast<int32_t>(kKeepAwakeAfterInputMs);
@@ -87,6 +97,7 @@ class BarCrawlMode final : public Mode {
     titleNote_ = nullptr;
     titleFlick_ = false;
     tracker_.cancel();
+    touchHeld_ = false;
     game_.stop();
     screen_ = imuOk_ ? Screen::Title : Screen::NoImu;
     lastNowMs_ = nowMs;
@@ -99,6 +110,7 @@ class BarCrawlMode final : public Mode {
     sound::end();
     game_.stop();
     tracker_.cancel();
+    touchHeld_ = false;
     if (screen_ != Screen::NoImu) {
       screen_ = Screen::Title;
     }
@@ -108,6 +120,7 @@ class BarCrawlMode final : public Mode {
     lastNowMs_ = nowMs;
     sound::tick(nowMs);
     pollMotion(host, nowMs);
+    updateTouchHeld(host, nowMs);
     switch (screen_) {
       case Screen::Title:
         updateTitle(host, nowMs);
@@ -143,11 +156,13 @@ class BarCrawlMode final : public Mode {
         break;
       case Screen::Paused:
         if (full) {
-          drawPaused(display, hudInfo(lastNowMs_), pauseReason_);
+          drawPaused(display, hudInfo(lastNowMs_), pauseReason_,
+                     touchHeld_ ? kNoteLiftThumb : nullptr);
         }
         break;
       case Screen::Result:
         if (full) {
+          result_.note = touchHeld_ ? kNoteLiftThumb : nullptr;
           drawResult(display, result_);
         }
         break;
@@ -156,7 +171,24 @@ class BarCrawlMode final : public Mode {
 
   void onTouch(Host &host, const Input::Event &event, uint32_t nowMs) override {
     lastInputMs_ = nowMs;
+    lastTouchEventMs_ = nowMs;
     const Input::Gesture gesture = event.gesture;
+    // One finger is followed from landing to lift on every screen: its hold
+    // time is what tells a tap from a resting thumb.
+    if (gesture == Input::Gesture::TouchStart) {
+      tracker_.start(event.x, event.y, nowMs);
+      idle_.noteInput(nowMs);
+      return;
+    }
+    if (gesture == Input::Gesture::TouchMove) {
+      tracker_.move(event.x, event.y);
+      return;
+    }
+    if (!Input::isTouchReleaseGesture(gesture)) {
+      return;
+    }
+    const core::TouchGesture released = tracker_.release(event.x, event.y, nowMs);
+    idle_.noteInput(nowMs);
     const bool tapped = gesture == Input::Gesture::Tapped;
     switch (screen_) {
       case Screen::NoImu:
@@ -165,11 +197,11 @@ class BarCrawlMode final : public Mode {
         }
         break;
       case Screen::Title:
-        onTitleTouch(host, event, nowMs);
+        onTitleRelease(host, gesture, released, nowMs);
         break;
       case Screen::Run:
-        // Tapped only: never TouchStart (a resting thumb), never an edge swipe.
-        if (tapped) {
+        // On release only: never TouchStart (a thumb settling), never a swipe.
+        if (isPokeRelease(tapped, released)) {
           pokePending_ = true;
         }
         break;
@@ -193,6 +225,7 @@ class BarCrawlMode final : public Mode {
   // hold: standby).
   bool onButton(Host &host, const Input::Event &event, uint32_t nowMs) override {
     lastInputMs_ = nowMs;
+    idle_.noteInput(nowMs);
     if (screen_ != Screen::Run || event.gesture != Input::Gesture::ShortPressed) {
       return false;
     }
@@ -218,8 +251,31 @@ class BarCrawlMode final : public Mode {
     lastSampleMs_ = sample.tMs;
     haveSample_ = true;
     tiltG_ = tiltFilter_.update(longAxisG(sample, host.orientation(), flip_), dtMs, kTiltTauMs);
-    if (detector_.feed(sample.ax, sample.ay, sample.az, sample.tMs)) {
+    if (feedQuakeDetector(detector_, sample.ax, sample.ay, sample.az, sample.tMs)) {
       quakePending_ = true;
+    }
+  }
+
+  // --- Resting finger -------------------------------------------------------------
+
+  // Keeps touchHeld_ (what the screens show) in step with the tracker. A
+  // finger left on the glass makes every tap invisible, which would otherwise
+  // look like a dead control.
+  void updateTouchHeld(Host &host, uint32_t nowMs) {
+    if (tracker_.active() &&
+        static_cast<int32_t>(nowMs - lastTouchEventMs_) > static_cast<int32_t>(kTouchEventStaleMs)) {
+      Serial.println("[lab-barcrawl] touch events stopped without a release: contact dropped");
+      tracker_.cancel();
+    }
+    const bool held = touchRests(tracker_, nowMs);
+    if (held == touchHeld_) {
+      return;
+    }
+    touchHeld_ = held;
+    // The run's footer picks the hint up on its next frame; the still screens
+    // need a repaint.
+    if (screen_ == Screen::Title || screen_ == Screen::Paused || screen_ == Screen::Result) {
+      render(host, true);
     }
   }
 
@@ -248,7 +304,7 @@ class BarCrawlMode final : public Mode {
     info.dayMs = daily_.dayMs;
     info.sensitivity = sensitivity_;
     info.soundOk = soundOk_;
-    info.note = titleNote_;
+    info.note = titleNote_ != nullptr ? titleNote_ : (touchHeld_ ? kNoteLiftThumb : nullptr);
     return info;
   }
 
@@ -282,20 +338,8 @@ class BarCrawlMode final : public Mode {
     render(host, false);
   }
 
-  void onTitleTouch(Host &host, const Input::Event &event, uint32_t nowMs) {
-    const Input::Gesture gesture = event.gesture;
-    if (gesture == Input::Gesture::TouchStart) {
-      tracker_.start(event.x, event.y, nowMs);
-      return;
-    }
-    if (gesture == Input::Gesture::TouchMove) {
-      tracker_.move(event.x, event.y);
-      return;
-    }
-    if (!Input::isTouchReleaseGesture(gesture)) {
-      return;
-    }
-    const core::TouchGesture released = tracker_.release(event.x, event.y, nowMs);
+  void onTitleRelease(Host &host, Input::Gesture gesture, const core::TouchGesture &released,
+                      uint32_t nowMs) {
     if (gesture == Input::Gesture::Tapped) {
       startRun(host, nowMs);
       return;
@@ -327,7 +371,11 @@ class BarCrawlMode final : public Mode {
 
   void startRun(Host &host, uint32_t nowMs) {
     if (motionStale(nowMs)) {
-      render(host, true);  // the ruler already says why
+      // Refused, and said so: only the title can show why (its ruler reads NO
+      // MOTION DATA), so a tap on the result screen goes back there.
+      Serial.println("[lab-barcrawl] no motion samples: run not started");
+      screen_ = Screen::Title;
+      render(host, true);
       return;
     }
     runDay_ = today();
@@ -351,6 +399,7 @@ class BarCrawlMode final : public Mode {
     pauseReason_ = nullptr;
     lastUpdateMs_ = nowMs;
     lastFrameMs_ = nowMs;
+    idle_.reset(tiltG_, nowMs);
     screen_ = Screen::Run;
     Serial.printf("[lab-barcrawl] run start seed %lu %s\n", static_cast<unsigned long>(runSeed_),
                   runScored_ ? "daily" : "practice");
@@ -375,6 +424,9 @@ class BarCrawlMode final : public Mode {
     inputs.poke = pokePending_;
     inputs.quake = quakePending_;
     inputs.suspect = detector_.suspect(millis());
+    if (inputs.quake) {
+      idle_.noteInput(nowMs);  // a flick is somebody playing
+    }
     pokePending_ = false;
     quakePending_ = false;
 
@@ -391,6 +443,17 @@ class BarCrawlMode final : public Mode {
     }
     if (events.has(Events::RunDone)) {
       finishRun(host, nowMs);
+      return;
+    }
+    if (events.has(Events::Clear)) {
+      idle_.noteProgress(nowMs);
+    }
+    // A run nobody is playing never ends by itself and keeps the device awake
+    // (keepAwake). Paused, the 30 s window runs out and standby takes over.
+    const IdleVerdict verdict = idle_.update(tiltG_, nowMs);
+    if (verdict != IdleVerdict::Playing) {
+      Serial.println("[lab-barcrawl] nobody is playing: pausing");
+      pauseRun(host, verdict == IdleVerdict::Still ? kReasonStill : kReasonNoProgress);
       return;
     }
     if (nowMs - lastFrameMs_ >= kFrameMs) {
@@ -449,6 +512,7 @@ class BarCrawlMode final : public Mode {
     pauseReason_ = nullptr;
     lastUpdateMs_ = nowMs;
     lastFrameMs_ = nowMs;
+    idle_.reset(tiltG_, nowMs);
     screen_ = Screen::Run;
     render(host, true);
   }
@@ -529,6 +593,9 @@ class BarCrawlMode final : public Mode {
     if (footerNote_ != nullptr) {
       info.hint = footerNote_;
       info.alert = true;
+    } else if (touchHeld_) {
+      info.hint = kHintLiftThumb;  // taps are invisible until the glass is empty
+      info.alert = true;
     } else if (game_.corridorIndex() == 0) {
       info.hint = "PUSH THE BLOCK INTO THE SAW";
     } else if (game_.corridorIndex() == 1) {
@@ -598,6 +665,9 @@ class BarCrawlMode final : public Mode {
   core::ShakeDetector detector_{kQuakeShake};
   core::LowPass tiltFilter_;
   core::TouchTracker tracker_;
+  IdleWatch idle_;
+  bool touchHeld_ = false;       // a finger is resting on the glass, and the screen says so
+  uint32_t lastTouchEventMs_ = 0;
   float tiltG_ = 0.0f;
   bool haveSample_ = false;
   uint32_t lastSampleMs_ = 0;
