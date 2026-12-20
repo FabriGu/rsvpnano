@@ -112,6 +112,9 @@ namespace {
         RestructuredMenuChapters,
         RestructuredMenuBooks,
         RestructuredMenuArticles,
+#if RSVP_LAB_ENABLED
+        RestructuredMenuLab,
+#endif
         RestructuredMenuSettings,
         RestructuredMenuSync,
         RestructuredMenuPowerOff,
@@ -179,6 +182,9 @@ namespace {
         QuickSettingsBrightness,
         QuickSettingsTheme,
         QuickSettingsFocusTimer,
+#if RSVP_LAB_ENABLED
+        QuickSettingsLab,
+#endif
         QuickSettingsSync,
         QuickSettingsItemCount,
     };
@@ -699,6 +705,11 @@ void App::begin() {
     case static_cast<uint8_t>(ScreensaverMode::ScreenOff):
         screensaverMode_ = ScreensaverMode::ScreenOff;
         break;
+#if RSVP_LAB_ENABLED
+    case static_cast<uint8_t>(ScreensaverMode::LabFace):
+        screensaverMode_ = ScreensaverMode::LabFace;
+        break;
+#endif
     case static_cast<uint8_t>(ScreensaverMode::Life):
     default:
         screensaverMode_ = ScreensaverMode::Life;
@@ -764,6 +775,9 @@ void App::begin() {
 
     Board::Audio::begin();
     focusTimer_.begin();
+#if RSVP_LAB_ENABLED
+    beginLab();
+#endif
 
 #if RSVP_USB_TRANSFER_ENABLED && RSVP_USB_TRANSFER_AUTO_START
     state_ = AppState::Booting;
@@ -807,6 +821,9 @@ void App::update(uint32_t nowMs) {
     Input::Event inputEvent;
     while (inputInitialized_ && Input::poll(inputEvent, nowMs)) {
         lastActivityMs_ = nowMs;
+#if RSVP_LAB_ENABLED
+        labLastInputMs_ = nowMs;
+#endif
         handleInputEvent(inputEvent, nowMs);
         if (powerOffStarted_) {
             return;
@@ -847,8 +864,20 @@ void App::update(uint32_t nowMs) {
     updateState(nowMs);
     loadPendingBootBook(nowMs);
     maybeOpenUpdateConfirm(nowMs);
+#if RSVP_LAB_ENABLED
+    maybeAutoOpenLab(nowMs);
+#endif
     updateFocusTimer(nowMs);
+#if RSVP_LAB_ENABLED
+    updateLab(nowMs);
+    if (powerOffStarted_) {
+        return;
+    }
+#endif
     updateReader(nowMs);
+#if RSVP_LAB_ENABLED
+    updateLabReaderHook(nowMs);
+#endif
     updateWpmFeedback(nowMs);
     maybeSaveReadingPosition(nowMs);
     updateTimeEstimateBuild(nowMs);
@@ -872,6 +901,11 @@ void App::update(uint32_t nowMs) {
     if (otaCheckInProgress_) {
         isIdle = false;
     }
+#if RSVP_LAB_ENABLED
+    if (labKeepsAwake()) {
+        isIdle = false;
+    }
+#endif
 
     if (isIdle) {
         const uint32_t timeoutMs = standbyTimerMs();
@@ -946,7 +980,16 @@ void App::setState(AppState nextState, uint32_t nowMs) {
     const AppState previousState = state_;
     if (previousState == AppState::Menu && nextState != AppState::Menu) {
         flushPendingTimeEstimateRebuild();
+#if RSVP_LAB_ENABLED
+        closeLabMode();  // no-op unless a Lab mode is still open
+#endif
     }
+#if RSVP_LAB_ENABLED
+    if ((previousState == AppState::Paused || previousState == AppState::Playing)
+        && nextState != AppState::Paused && nextState != AppState::Playing) {
+        labReaderLeave();
+    }
+#endif
 
     if (nextState != AppState::Paused) {
         pausedTouch_.active = false;
@@ -1119,6 +1162,11 @@ bool App::handleStandbyInput(const Input::Event& event, uint32_t nowMs) {
 }
 
 bool App::handleMenuInput(const Input::Event& event, uint32_t nowMs) {
+#if RSVP_LAB_ENABLED
+    if (menuScreen_ == MenuScreen::LabMode) {
+        return handleLabModeInput(event, nowMs);
+    }
+#endif
     if (Input::isTouchEvent(event)) {
         if (menuScreen_ == MenuScreen::FocusTimerSession) {
             applyFocusTimerTouch(event, nowMs);
@@ -1280,6 +1328,9 @@ void App::toggleMenuFromPowerButton(uint32_t nowMs) {
             if (isFocusTimerMenuScreen(menuScreen_)) {
                 resetFocusTimer();
             }
+#if RSVP_LAB_ENABLED
+            closeLabMode();  // also covers a Lab text entry left with a button
+#endif
             menuScreen_ = MenuScreen::Main;
             renderMainMenu();
         }
@@ -1423,6 +1474,11 @@ void App::reloadRuntimePreferences(uint32_t nowMs, bool rerender) {
     case static_cast<uint8_t>(ScreensaverMode::ScreenOff):
         screensaverMode_ = ScreensaverMode::ScreenOff;
         break;
+#if RSVP_LAB_ENABLED
+    case static_cast<uint8_t>(ScreensaverMode::LabFace):
+        screensaverMode_ = ScreensaverMode::LabFace;
+        break;
+#endif
     case static_cast<uint8_t>(ScreensaverMode::Life):
     default:
         screensaverMode_ = ScreensaverMode::Life;
@@ -1779,6 +1835,11 @@ DisplayManager::ReaderChrome App::readerChrome() const {
     chrome.showBattery = !reading || readerBatteryVisibleWhilePlaying_;
     chrome.showChapter = !reading || readerChapterVisibleWhilePlaying_;
     chrome.showProgress = !reading || readerProgressVisibleWhilePlaying_;
+#if RSVP_LAB_ENABLED
+    if (labFooterNoteActive()) {
+        chrome.showProgress = true;  // the note is drawn in the footer status slot
+    }
+#endif
     chrome.showPreviousSentenceHint = !contextViewVisible_ || scrollModeEnabled();
     return chrome;
 }
@@ -1789,6 +1850,11 @@ bool App::readerFooterVisible() const {
 }
 
 String App::readerFooterStatusLabel() const {
+#if RSVP_LAB_ENABLED
+    if (labFooterNoteActive()) {
+        return labFooterNote_;
+    }
+#endif
     if (isActivelyReading()) {
         return String(readingProgressPercent()) + "%";
     }
@@ -2555,6 +2621,15 @@ void App::moveMenuSelection(int direction) {
         selectedIndex = &focusTimerGenreSelectedIndex_;
         itemCount = focusTimerGenreMenuItems_.size();
     }
+#if RSVP_LAB_ENABLED
+    if (menuScreen_ == MenuScreen::LabMode) {
+        return;  // a mode owns its own input
+    }
+    if (menuScreen_ == MenuScreen::LabMenu) {
+        selectedIndex = &labMenuSelectedIndex_;
+        itemCount = labMenuItemCount();
+    }
+#endif
 
     if (itemCount == 0) {
         return;
@@ -2570,6 +2645,12 @@ void App::moveMenuSelection(int direction) {
     }
 
     renderMenu();
+#if RSVP_LAB_ENABLED
+    if (menuScreen_ == MenuScreen::LabMenu) {
+        Serial.printf("[lab] selected=%s\n", labMenuItemLabel(labMenuSelectedIndex_).c_str());
+        return;
+    }
+#endif
     if (isSettingsMenuScreen(menuScreen_)) {
         Serial.printf("[settings] selected=%s\n", settingsMenuItems_[settingsSelectedIndex_].c_str());
     } else if (menuScreen_ == MenuScreen::Articles) {
@@ -2628,6 +2709,11 @@ void App::moveMenuSelection(int direction) {
         case QuickSettingsFocusTimer:
             selectedLabel = "Focus Timer";
             break;
+#if RSVP_LAB_ENABLED
+        case QuickSettingsLab:
+            selectedLabel = "Lab";
+            break;
+#endif
         case QuickSettingsSync:
         default:
             selectedLabel = "Sync";
@@ -2655,6 +2741,11 @@ void App::moveMenuSelection(int direction) {
             case RestructuredMenuArticles:
                 selectedLabel = "Articles";
                 break;
+#if RSVP_LAB_ENABLED
+            case RestructuredMenuLab:
+                selectedLabel = "Lab";
+                break;
+#endif
             case RestructuredMenuSettings:
                 selectedLabel = uiText(UiText::Settings);
                 break;
@@ -2764,6 +2855,15 @@ void App::selectMenuItem(uint32_t nowMs) {
     if (menuScreen_ == MenuScreen::FocusTimerSession) {
         return;
     }
+#if RSVP_LAB_ENABLED
+    if (menuScreen_ == MenuScreen::LabMenu) {
+        selectLabMenuItem(nowMs);
+        return;
+    }
+    if (menuScreen_ == MenuScreen::LabMode) {
+        return;
+    }
+#endif
 
     if (Board::Config::ENABLE_RESTRUCTURED_MENU) {
         switch (menuSelectedIndex_) {
@@ -2779,6 +2879,11 @@ void App::selectMenuItem(uint32_t nowMs) {
         case RestructuredMenuArticles:
             openArticlesMenu();
             return;
+#if RSVP_LAB_ENABLED
+        case RestructuredMenuLab:
+            openLabMenu();
+            return;
+#endif
         case RestructuredMenuSettings:
             openSettings();
             return;
@@ -2871,6 +2976,11 @@ void App::selectQuickSettingsItem(uint32_t nowMs) {
     case QuickSettingsFocusTimer:
         openFocusTimer();
         return;
+#if RSVP_LAB_ENABLED
+    case QuickSettingsLab:
+        openLabMenu();
+        return;
+#endif
     case QuickSettingsSync:
         openQuickSync();
         return;
@@ -3022,6 +3132,11 @@ void App::selectSettingsItem(uint32_t nowMs) {
                 screensaverMode_ = ScreensaverMode::Voronoi;
                 break;
             case ScreensaverMode::Voronoi:
+#if RSVP_LAB_ENABLED
+                screensaverMode_ = ScreensaverMode::LabFace;
+                break;
+            case ScreensaverMode::LabFace:
+#endif
                 screensaverMode_ = ScreensaverMode::ScreenOff;
                 break;
             case ScreensaverMode::ScreenOff:
@@ -3201,6 +3316,11 @@ void App::selectRestructuredSettingsItem(uint32_t nowMs) {
                 screensaverMode_ = ScreensaverMode::Voronoi;
                 break;
             case ScreensaverMode::Voronoi:
+#if RSVP_LAB_ENABLED
+                screensaverMode_ = ScreensaverMode::LabFace;
+                break;
+            case ScreensaverMode::LabFace:
+#endif
                 screensaverMode_ = ScreensaverMode::ScreenOff;
                 break;
             case ScreensaverMode::ScreenOff:
@@ -3752,6 +3872,12 @@ void App::activateTextEntryButton(size_t buttonIndex, uint32_t nowMs) {
         commitTextEntry(nowMs);
         return;
     case TextEntryAction::Cancel:
+#if RSVP_LAB_ENABLED
+        if (textEntrySession_.purpose == TextEntryPurpose::LabText) {
+            finishLabTextEntry(false);
+            return;
+        }
+#endif
         menuScreen_ = textEntrySession_.returnScreen;
         textEntrySession_ = TextEntrySession();
         textEntryButtons_.clear();
@@ -3816,6 +3942,11 @@ void App::commitTextEntry(uint32_t nowMs) {
         openWifiSettings();
         return;
     }
+#if RSVP_LAB_ENABLED
+    case TextEntryPurpose::LabText:
+        finishLabTextEntry(true);
+        return;
+#endif
     case TextEntryPurpose::None:
     default:
         menuScreen_ = textEntrySession_.returnScreen;
@@ -4869,6 +5000,10 @@ void App::enterStandby(uint32_t nowMs) {
         return;
     }
 
+#if RSVP_LAB_ENABLED
+    closeLabMode();  // waking lands on the Lab list
+#endif
+
     standbyReturnState_ = state_ == AppState::Playing ? AppState::Paused : state_;
     if (standbyReturnState_ == AppState::Booting || standbyReturnState_ == AppState::Standby) {
         standbyReturnState_ = AppState::Paused;
@@ -4912,6 +5047,9 @@ void App::exitStandby(uint32_t nowMs) {
     }
 
     Serial.println("[app] leaving standby");
+#if RSVP_LAB_ENABLED
+    endLabStandbyFace();
+#endif
     if (standbyScreenOffActive_) {
         display_.wakeFromSleep();
         standbyScreenOffActive_ = false;
@@ -4924,6 +5062,13 @@ void App::seedStandbyScreensaver(uint32_t nowMs) {
         display_.wakeFromSleep();
         standbyScreenOffActive_ = false;
     }
+
+#if RSVP_LAB_ENABLED
+    // "Quotes": nothing to show (no card, no quotes) falls through to Life.
+    if (screensaverMode_ == ScreensaverMode::LabFace && seedLabStandbyFace(nowMs)) {
+        return;
+    }
+#endif
 
     switch (screensaverMode_) {
     case ScreensaverMode::Maze:
@@ -5271,6 +5416,21 @@ void App::updateStandbyScreensaver(uint32_t nowMs, bool force) {
         return;
     }
 
+#if RSVP_LAB_ENABLED
+    if (labStandbyFaceActive_) {
+        if (force && labStandbyFaceDrawn_) {
+            // Something painted over the face (low-battery notice): start it
+            // again so it redraws now instead of at its next quote change.
+            seedLabStandbyFace(nowMs);
+        }
+        if (labStandbyFaceActive_) {
+            updateLabStandbyFace(nowMs);
+            lastStandbyFrameMs_ = nowMs;
+            return;
+        }
+    }
+#endif
+
     if (!force && nowMs - lastStandbyFrameMs_ < kStandbyFrameMs) {
         return;
     }
@@ -5293,6 +5453,13 @@ void App::enterPowerOff(uint32_t nowMs) {
 
     powerOffStarted_ = true;
     Serial.println("[app] powering off; hold PWR to start again");
+#if RSVP_LAB_ENABLED
+    // This path bypasses setState(), so run the Lab's exits by hand while the SD
+    // card is still mounted.
+    closeLabMode();
+    labReaderLeave();
+    endLabStandbyFace();
+#endif
     saveReadingPosition(true);
     mirrorReadingPositionToSidecar();
     pausedTouch_.active = false;
@@ -5350,6 +5517,10 @@ void App::enterPowerOff(uint32_t nowMs) {
 
 void App::enterSleep(uint32_t nowMs) {
     Serial.println("[app] entering light sleep; press BOOT to wake");
+#if RSVP_LAB_ENABLED
+    closeLabMode();
+    labReaderLeave();
+#endif
     saveReadingPosition(true);
     mirrorReadingPositionToSidecar();
     setState(AppState::Sleeping, nowMs);
@@ -5815,6 +5986,12 @@ void App::renderMenu() {
         renderFocusTimerSession();
     } else if (menuScreen_ == MenuScreen::Dictionary) {
         renderDictionary();
+#if RSVP_LAB_ENABLED
+    } else if (menuScreen_ == MenuScreen::LabMenu) {
+        renderLabMenu();
+    } else if (menuScreen_ == MenuScreen::LabMode) {
+        renderLabMode(true);  // never the main menu over an open mode
+#endif
     } else {
         renderMainMenu();
     }
@@ -5829,6 +6006,9 @@ void App::renderMainMenu() {
     items.push_back("Books");
     items.push_back("Articles");
     if (Board::Config::ENABLE_RESTRUCTURED_MENU) {
+#if RSVP_LAB_ENABLED
+        items.push_back("Lab");  // RestructuredMenuLab
+#endif
         items.push_back(uiText(UiText::Settings));
         items.push_back("Sync");
         items.push_back(uiText(UiText::PowerOff));
@@ -5948,6 +6128,9 @@ void App::renderQuickSettings() {
     items.push_back(String("Brightness: ") + String(currentBrightnessPercent()) + "%");
     items.push_back(String("Theme: ") + themeModeLabel());
     items.push_back("Focus Timer");
+#if RSVP_LAB_ENABLED
+    items.push_back("Lab");  // QuickSettingsLab
+#endif
     items.push_back("Sync");
     display_.renderMenu(items, quickSettingsSelectedIndex_);
 }
@@ -6272,6 +6455,10 @@ String App::screensaverModeLabel() const {
         return "Voronoi";
     case ScreensaverMode::ScreenOff:
         return "Screen off";
+#if RSVP_LAB_ENABLED
+    case ScreensaverMode::LabFace:
+        return "Quotes";
+#endif
     case ScreensaverMode::Life:
     default:
         return "Life";

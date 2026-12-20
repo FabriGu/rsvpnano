@@ -41,6 +41,7 @@ class ReadingLoop {
   uint32_t wordPacingBonusMsAt(size_t index) const;
   uint32_t elapsedInCurrentWordMs(uint32_t nowMs) const;
   bool currentWordEndsSentence() const;
+  bool wordEndsSentence(size_t wordIndex) const;
   bool atEnd() const;
 
  private:

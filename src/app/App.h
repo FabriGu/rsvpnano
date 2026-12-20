@@ -12,6 +12,7 @@
 #include "book/BookMetadata.h"
 #include "display/DisplayManager.h"
 #include "input/Input.h"
+#include "lab/LabConfig.h"
 #include "reader/ReadingLoop.h"
 #include "rss/RssFeedManager.h"
 #include "storage/StorageManager.h"
@@ -23,6 +24,14 @@
 #include "usb/UsbMassStorageManager.h"
 
 using TouchEvent = Input::Event;
+
+#if RSVP_LAB_ENABLED
+namespace lab {
+class Mode;
+}
+class AppLabHost;
+class AppLabReaderHookHost;
+#endif
 
 class App {
 public:
@@ -42,6 +51,13 @@ public:
     void update(uint32_t nowMs);
 
 private:
+#if RSVP_LAB_ENABLED
+    // The Lab's adapters (src/app/AppLab.cpp) implement lab::Host and
+    // lab::ReaderHookHost on top of App's private state.
+    friend class AppLabHost;
+    friend class AppLabReaderHookHost;
+#endif
+
     static constexpr size_t kOtaVersionLabelMax = 32;
     static constexpr size_t kOtaSummaryLabelMax = 40;
     static constexpr size_t kOtaDetailLabelMax = 96;
@@ -101,6 +117,10 @@ private:
         Dictionary,
         FocusTimerGenres,
         FocusTimerSession,
+#if RSVP_LAB_ENABLED
+        LabMenu,
+        LabMode,
+#endif
     };
 
     enum class FooterMetricMode : uint8_t {
@@ -120,6 +140,9 @@ private:
         Maze = 2,
         Voronoi = 3,
         ScreenOff = 6,
+#if RSVP_LAB_ENABLED
+        LabFace = 7,  // "Quotes": lab::keepsakeStandbyFace()
+#endif
     };
 
     enum class PauseMode : uint8_t {
@@ -132,6 +155,9 @@ private:
         WifiPassword,
         OtaOwner,
         OtaTag,
+#if RSVP_LAB_ENABLED
+        LabText,
+#endif
     };
 
     enum class KeyboardMode : uint8_t {
@@ -447,6 +473,32 @@ private:
     String focusTimerCountsLabel() const;
     void playFocusTimerCompletionCue();
 
+#if RSVP_LAB_ENABLED
+    // Lab (bar board only). All bodies live in src/app/AppLab.cpp; App.cpp only
+    // holds the call sites. See docs/lab-modes.md.
+    void beginLab();
+    void openLabMenu();
+    void renderLabMenu();
+    size_t labMenuItemCount() const;
+    String labMenuItemLabel(size_t index) const;
+    void selectLabMenuItem(uint32_t nowMs);
+    void openLabMode(lab::Mode* mode, uint32_t nowMs);
+    void closeLabMode();
+    void renderLabMode(bool full);
+    void updateLab(uint32_t nowMs);
+    bool handleLabModeInput(const Input::Event& event, uint32_t nowMs);
+    void updateLabReaderHook(uint32_t nowMs);
+    void labReaderLeave();
+    void maybeAutoOpenLab(uint32_t nowMs);
+    void runLabSetClock(uint32_t nowMs);
+    void finishLabTextEntry(bool committed);
+    bool labFooterNoteActive() const;
+    bool labKeepsAwake() const;
+    bool seedLabStandbyFace(uint32_t nowMs);
+    void updateLabStandbyFace(uint32_t nowMs);
+    void endLabStandbyFace();
+#endif
+
     AppState state_ = AppState::Booting;
     AppState standbyReturnState_ = AppState::Paused;
     DisplayManager display_;
@@ -594,4 +646,20 @@ private:
     ReaderMode readerMode_ = ReaderMode::Rsvp;
     HandednessMode handednessMode_ = HandednessMode::Right;
     DisplayManager::TypographyConfig typographyConfig_;
+
+#if RSVP_LAB_ENABLED
+    lab::Mode* labActiveMode_ = nullptr;
+    size_t labMenuSelectedIndex_ = 0;
+    uint32_t labLastInputMs_ = 0;
+    uint32_t labFooterNoteUntilMs_ = 0;
+    String labFooterNote_;
+    bool labExitRequested_ = false;
+    bool labLeaveToReaderRequested_ = false;
+    bool labForceRender_ = false;
+    bool labFooterNoteVisible_ = false;
+    bool labAutoOpenChecked_ = false;
+    bool labStandbyFaceActive_ = false;
+    bool labStandbyFaceDrawn_ = false;
+    bool labReaderHookAttached_ = false;
+#endif
 };

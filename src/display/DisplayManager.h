@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "board/BoardTypes.h"
+#include "lab/LabConfig.h"
 
 class DisplayManager {
  public:
@@ -125,6 +126,57 @@ class DisplayManager {
                               const String &instruction, const String &footer = "",
                               int progressPercent = -1, bool breakAccent = false);
 
+#if RSVP_LAB_ENABLED
+  // --- Lab canvas (bar board, landscape only) --------------------------------
+  // Immediate-mode drawing for Lab modes: draw into the canvas with the
+  // canvas* calls, then canvasFlush(). Colors are plain RGB565 unless a call
+  // says "panel". Everything is a no-op before begin() succeeded.
+  uint16_t themeBackground() const;
+  uint16_t themeWord() const;
+  uint16_t themeDim() const;
+  uint16_t themeFooter() const;
+  uint16_t themeFocus() const;
+  // rgb565 at alpha 0..255 over the theme background.
+  uint16_t blend(uint16_t rgb565, uint8_t alpha) const;
+  // RGB565 -> the byte order the panel and the canvas buffer use.
+  static uint16_t toPanel(uint16_t rgb565);
+  static uint16_t rgb(uint8_t r, uint8_t g, uint8_t b);
+
+  int canvasWidth() const;   // 640
+  int canvasHeight() const;  // 172
+  void canvasClear();        // theme background
+  void canvasFillRect(int x, int y, int width, int height, uint16_t color);
+  // 5x7 bitmap font, 6 px advance per scale step. Glyphs: space ! " # % & ' ( )
+  // * + , - . / 0-9 : ; < > ? A-Z _ (lower case is drawn as upper case, anything
+  // else as '?'; there is no '=').
+  void canvasTinyText(const String &text, int x, int y, uint16_t color, int scale);
+  void canvasTinyTextCentered(const String &text, int y, uint16_t color, int scale);
+  int canvasTinyTextWidth(const String &text, int scale) const;
+  // The reader typeface at scalePercent (100 = the RSVP word size). Glyph edges
+  // are anti-aliased against the theme background, not against what is already
+  // on the canvas: draw serif text on the background colour.
+  void canvasSerifText(const String &text, int x, int y, uint16_t color, uint8_t scalePercent);
+  int canvasSerifTextWidth(const String &text, uint8_t scalePercent) const;
+  int canvasSerifLineHeight(uint8_t scalePercent) const;
+  // Direct access: panel-order pixels, row y starts at canvasPixels() +
+  // y * canvasStride(). nullptr before begin().
+  uint16_t *canvasPixels();
+  int canvasStride() const;
+  void canvasFlush();                         // whole screen, about 35 ms
+  void canvasFlushBand(int yStart, int yEnd);  // rows yStart..yEnd-1, full width
+  // Copies the 7 row bitmaps (bit 4 = leftmost of 5 columns) of a tiny glyph.
+  // False when the character has no glyph (rows then hold '?').
+  static bool tinyGlyphRows(char c, uint8_t rows[7]);
+
+  // Fills `count` panel-order pixels for logical column x: panelPixels[i] is the
+  // pixel at (x, yStart + i). The buffer is not cleared: write all of them.
+  using ColumnFn = void (*)(void *ctx, int x, int yStart, int count, uint16_t *panelPixels);
+  // Paints rows yStart..yEnd-1 of every column straight to the panel without
+  // touching the canvas: fn is called once per column, in the order the panel
+  // is written (x ascending in LandscapeFlipped, descending in Landscape).
+  void flushColumnsDirect(int yStart, int yEnd, ColumnFn fn, void *ctx);
+#endif
+
  private:
   bool initPanel();
   bool allocateBuffers();
@@ -192,6 +244,9 @@ class DisplayManager {
   int logicalWidth() const;
   int logicalHeight() const;
   uint16_t focusTimerBreakColor() const;
+#if RSVP_LAB_ENABLED
+  void markLabFrame();
+#endif
 
   uint16_t *virtualFrame_ = nullptr;
   uint16_t *txBuffer_ = nullptr;

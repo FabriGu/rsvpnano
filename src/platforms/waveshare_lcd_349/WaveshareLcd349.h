@@ -51,6 +51,11 @@ constexpr uint8_t kAddress = 0x6B;
 constexpr bool kReleaseBusBeforeRead = false;
 }
 
+// PCF85063 real-time clock on the system I2C bus (Wire1). Used by the Lab only.
+namespace WaveshareLcd349::RtcWiring {
+constexpr uint8_t kAddress = 0x51;
+}
+
 namespace WaveshareLcd349::Power {
 constexpr int kBatteryAdcPin = 4;
 constexpr bool kRequestPmuShutdownOnPowerOff = false;
