@@ -8,8 +8,9 @@ Settings. Full contract, preference keys and the first-flash checklist:
 ## How a mode plugs in
 
 1. Implement `lab::Mode` (`LabMode.h`) in your own folder.
-2. Define your entry point from `LabModes.h` in your `*Mode.cpp`, replacing the
-   `StubMode` that is there now. The registry and the App already call it; you
+2. Define your entry point from `LabModes.h` in your `*Mode.cpp`. (All five
+   picks have done so; `StubMode.h` stays as the placeholder for a new row.)
+   The registry and the App already call it; you
    do not touch `LabRegistry.cpp`, `App.*`, `DisplayManager.*` or
    `platformio.ini`.
 3. Talk to the firmware only through `lab::Host` (display, preferences, reader

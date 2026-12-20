@@ -107,7 +107,14 @@ namespace `lab::core` or `lab::<pick>`, and has a host test in
 | `lab_tz_min` | short | time zone, minutes east of UTC |
 | `lab_boot` | string | mode id to reopen once after boot |
 | `scrn_sv` = 7 | uchar | the existing screensaver key, new value "Quotes" |
-| `rs_*`, `bc_*`, `lb_*`, `pg_*`, `ks_*` | | Rainstick, Bar Crawl, Light Brush, Pager, Keepsakes |
+| `rs_mat` | uchar | Rainstick: material |
+| `bc_sens`, `bc_day`, `bc_day_ms`, `bc_streak`, `bc_best_ms` | | Bar Crawl: sensitivity, daily run, streak, best time |
+| `lb_text`, `lb_src`, `lb_pace`, `lb_slit`, `lb_sweep`, `lb_color`, `lb_mirror`, `lb_flip`, `lb_grip` | | Light Brush: setup |
+| `pg_zsign` | char | Pager: which way is face up (Auto-start is `lab_boot` = `pager`) |
+| `ks_on`, `ks_knock`, `ks_snd`, `ks_o_path`, `ks_o_idx`, `ks_d_path`, `ks_d_idx`, `ks_j_idx` | | Keepsakes: switches and the return point |
+
+Every key above is distinct, at most 15 characters, and none starts with a
+prefix the rest of the firmware uses. A new mode takes a new prefix.
 
 ## Build and verify
 
@@ -120,6 +127,38 @@ RSVP_FIRMWARE_VERSION=dev pio run -e waveshare_esp32s3_touch_lcd_349_rev2
 RSVP_FIRMWARE_VERSION=dev pio run -e waveshare_esp32s3_touch_amoled_241   # proves the Lab is gated off
 pio test -e native_test
 ```
+
+## Integrated build (branch `fun/lab`)
+
+`fun/lab` is `fun/foundation` plus the five mode branches, merged without
+conflicts (no mode touched a shared file). Status: **compiled and host-tested
+only; nothing has run on a device.**
+
+Who holds what, and why two holders never overlap. The App state decides:
+only one of these rows is live at a time, and `App::closeLabMode()` stops
+audio, the gyro and Wi-Fi on every way out of a mode.
+
+| Where | Who | Speaker | Motion sensor | Wi-Fi | SD |
+|---|---|---|---|---|---|
+| Reader | Keepsake capture (reader hook) | `Board::Audio::beep` | accelerometer | - | `/keepsakes` |
+| Lab > Rainstick | | `lab::audio` (own synth) | accelerometer | - | - |
+| Lab > Bar Crawl | | `lab::sound` | accelerometer | - | - |
+| Lab > Light Brush | | `lab::sound` | accelerometer + gyro | - | - |
+| Lab > Pager | | `lab::sound` | accelerometer | station, HTTP port 80, mDNS `rsvp-bar` | `/inbox`, `/config/pager.conf` |
+| Lab > Keepsakes | | - | - | - | `/keepsakes` |
+| Lab > Motion check | | - | accelerometer + gyro | - | - |
+| Standby, "Quotes" | Keepsake face | - | - | - | `/keepsakes` (read) |
+
+- The beep sets the codec volume to its own level on every call and the Lab
+  audio engine sets its level on every start, so neither inherits the other's.
+- Pager and Companion Sync both serve port 80; Pager closes its server, mDNS
+  and the radio in `exit()`, and Sync cannot be reached without leaving it.
+- Memory, rev1 (rev2 is the same): RAM 115,680 of 327,680 bytes static
+  (35.3%; 83,476 before the Lab), flash 2,464,677 of 6,553,600 (37.6%;
+  2,330,633 before). Static RAM by mode: Pager 16.9 KB, Light Brush 5.6 KB,
+  Bar Crawl 4.8 KB, Rainstick 1.4 KB, Keepsakes 0.9 KB, foundation 2.5 KB; it
+  is resident whether or not the mode is opened. Rainstick also takes 42 KB of
+  internal heap while open and says `OUT OF MEMORY` on screen if it cannot.
 
 ## First-flash checklist
 
@@ -154,8 +193,12 @@ constant to change if it is off.
    open Motion check: the `CLOCK` line must still be right. `RTC MISSING`:
    check `WaveshareLcd349::RtcWiring::kAddress`. Set **Time zone** first; there
    is no daylight-saving rule.
-4. **Each stub row** shows "COMING SOON"; BOOT returns to the Lab list, PWR to
-   the main menu, BOOT hold goes to standby and wakes on the Lab list.
+4. **Each mode row** opens its mode (no row is a stub any more). In every
+   mode BOOT returns to the Lab list, PWR to the main menu, BOOT hold goes to
+   standby and wakes on the Lab list; a mode only keeps a button during a live
+   run. Then work through each mode's own first-flash section:
+   `docs/lab/rainstick.md`, `bar-crawl.md`, `light-brush.md`, `pager.md`,
+   `keepsake.md`.
 5. **Screen orientation.** Motion check text must be upright and unmirrored
    in both Settings > Display > Handedness settings. Columns drawn with
    `flushColumnsDirect` are first exercised by the picks; if a pick's picture
