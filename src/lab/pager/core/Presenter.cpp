@@ -153,6 +153,20 @@ void Presenter::stopReplay() {
   current_ = 0;
 }
 
+void Presenter::interruptReplay() {
+  if (!replaying_) {
+    return;
+  }
+  // Words nobody could see do not count as read: the message comes back as a
+  // card when the screen is free again.
+  Message *message = queue_.find(current_);
+  if (message != nullptr) {
+    message->unread = true;
+    message->pending = true;
+  }
+  stopReplay();
+}
+
 void Presenter::releaseCard() {
   Message *message = queue_.find(current_);
   if (message != nullptr && message->unread) {
@@ -188,7 +202,9 @@ void Presenter::promote(uint32_t nowMs) {
 
 void Presenter::enterDnd() {
   if (replaying_) {
-    stopReplay();
+    // Turning the bar over is itself a pick-up, so the replay being cut short
+    // here has usually only just been started by that very movement.
+    interruptReplay();
   } else if (current_ != 0) {
     releaseCard();
   }
@@ -278,16 +294,9 @@ uint16_t Presenter::startAsk(const char *question, const char *optionA, const ch
     return 0;
   }
   askFlashActive_ = false;
-  if (replaying_) {
-    // The question covers the screen: a replay nobody can see must not count
-    // as read. It comes back as a card once the question is answered.
-    Message *message = queue_.find(current_);
-    if (message != nullptr) {
-      message->unread = true;
-      message->pending = true;
-    }
-    stopReplay();
-  }
+  // The question covers the screen: a replay in progress comes back as a card
+  // once the question is answered.
+  interruptReplay();
   cue(Cue::AskPrompt);
   activity(nowMs);
   bump();
@@ -500,6 +509,17 @@ void Presenter::tick(uint32_t nowMs, uint32_t nowEpoch, uint16_t wpm) {
     pacer_.stop();
     current_ = 0;
     bump();
+  }
+
+  // A card that has already been read (one reopened from the history list)
+  // has no claim on the screen: it stays until tapped only while nothing else
+  // is waiting. Otherwise it would hold back every later card, urgent or not.
+  if (current_ != 0 && !replaying_ && !dnd() && queue_.pendingCount() > 0) {
+    const Message *shown = card();
+    if (shown != nullptr && !shown->unread) {
+      current_ = 0;
+      bump();
+    }
   }
 
   const bool askUp = ask_.pending() || askFlashActive_;

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerText.h"
 
 namespace lab::pager {
@@ -215,13 +216,13 @@ MeterTick MeterBoard::tick(uint32_t nowMs) {
       continue;
     }
     if (lane.finished()) {
-      if (nowMs - lane.finishedMs >= kMeterFinishedLingerMs) {
+      if (elapsedMs(nowMs, lane.finishedMs) >= kMeterFinishedLingerMs) {
         lane = Lane{};
         tick.changed = true;
       }
       continue;
     }
-    const uint32_t silentMs = nowMs - lane.updatedMs;
+    const uint32_t silentMs = elapsedMs(nowMs, lane.updatedMs);
     if (silentMs >= kMeterAbandonMs) {
       lane = Lane{};
       tick.changed = true;
@@ -280,7 +281,7 @@ const Lane *MeterBoard::displayLane(size_t index) const {
 }
 
 bool MeterBoard::isStale(const Lane &lane, uint32_t nowMs) {
-  return lane.used && !lane.finished() && nowMs - lane.updatedMs >= kMeterStaleMs;
+  return lane.used && !lane.finished() && elapsedMs(nowMs, lane.updatedMs) >= kMeterStaleMs;
 }
 
 uint32_t MeterBoard::elapsedSeconds(const Lane &lane, uint32_t nowMs) {

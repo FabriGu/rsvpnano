@@ -32,6 +32,16 @@ network is configured, the boot-time update check still owns the radio, Wi-Fi
 does not connect, `/config/pager.conf` has an unusable `key=` line, or the
 battery is below 10%. It also closes itself when the battery drops below 10%.
 
+With **AUTO-START: ON** a failed first connection does not close it: the bar
+may simply have booted faster than the router (a power cut restarts both). It
+stays open showing `OFFLINE` / `WAITING FOR WI-FI` and asks again every 10 s.
+
+A message reopened from the menu stays on screen until tapped, unless a new
+message arrives: that one takes the screen. A replay cut short by a question
+or by do-not-disturb does not count as read; the message comes back as a card.
+If the motion sensor stops answering mid-session, face-down ends (the screen
+comes back on) and the idle screen says `NO MOTION SENSOR` until it returns.
+
 ## HTTP API (port 80)
 
 All text is clamped and folded to what the fonts can draw (typographic quotes
@@ -52,7 +62,7 @@ and dashes become ASCII, unknown characters such as emoji become `?`).
   `curl -H 'Content-Type: text/plain' --data-binary 'hello' rsvp-bar.local/say`
   or `curl -d msg=hello rsvp-bar.local/say`.
 - **Limits:** bodies over 2048 bytes get `413`; text 500 characters, title 32,
-  label 15, note 40, question 60, option 12.
+  label 15, note 40, question 60 (wraps onto two lines past about 45), option 12.
 - **Priorities:** `quiet` goes to the history only. `normal` chimes (at most
   once per 10 s) and shows a card; four or more within 10 s collapse into one
   "N NEW" card. `urgent` plays three rising notes, shows an inverted pulsing
@@ -64,6 +74,9 @@ and dashes become ASCII, unknown characters such as emoji become `?`).
   notes. A lane with no update goes grey after 10 minutes, posts one
   `<LABEL> STALLED` message after 15, and is removed after an hour. Finished
   lanes stay 10 minutes; a tap on the meter screen clears finished and stale ones.
+  That silence rule applies to state lanes too, so a long job must repeat its
+  `state=running` every few minutes (the elapsed time keeps counting);
+  `bar run` does this for you.
 - **`side` in `/answer`:** 0 = option A (left half), 1 = option B, -1 = none.
   Scripts should compare `side`, not the folded answer text.
 
@@ -89,6 +102,11 @@ bar ask "SHIP IT?" YES NO && git push     # exit 0 = first option, 1 = second, 2
 bar status; bar debug
 bar --dry-run say hi                      # prints the curl command, sends nothing
 ```
+
+`bar run` repeats `state=running` every 4 minutes while the command runs
+(`RUN_HEARTBEAT_S` in the script), so a healthy long job never turns grey or
+`STALLED`; a job whose wrapper was killed does, which is the point. Ctrl-C ends
+the command and the lane becomes `FAILED` with `EXIT 130`.
 
 Every request uses `curl -4 -s -m 2 --connect-timeout 1` and never fails the
 calling script. If the bar does not answer, the text goes to stderr and, on
@@ -163,14 +181,18 @@ class BarTqdm(tqdm):
    it climbs). The Pager's tilt-to-answer uses the same setting.
 2. Open the Pager. Expect `CONNECTING`, then the idle screen with name and IP.
    From a computer: `curl http://<ip>/debug` (then try `rsvp-bar.local`).
-3. First open asks `LAY ME FLAT, SCREEN UP, AND TAP`. Do it once; `/debug`
-   then shows `flip_z_sign: 1` or `-1`. Skipped prompts come back next time;
-   until then only the menu's DO NOT DISTURB row works.
+3. First open asks `LAY ME FLAT, SCREEN UP, AND TAP` and waits up to 30 s. Do
+   it once; `/debug` then shows `flip_z_sign: 1` or `-1`. Skipped prompts come
+   back next time; until then only the menu's DO NOT DISTURB row works.
 4. `bar say hi` -> chime and card. `bar say one two three four five` -> card,
    tap or pick up -> word replay.
 5. Lay it face-down -> backlight off within about half a second; send two
    messages; turn it over -> soft note, "2 NEW", cards.
 6. `bar ask "TEST?" LEFT RIGHT; echo $?` and answer by tap, then again by tilt.
+   Repeat it a dozen times: the question must appear every time, and a
+   `bar meter train 14 50` lane must stay (both once vanished at random on a
+   clock mix-up that host tests could not see). Try a 60-character question:
+   two lines, clear of the countdown.
 7. `bar run -- sleep 5` -> lane, then arpeggio. `bar run -- false` -> two low notes.
 8. Switch the router off for a minute: `OFFLINE` appears once the radio
    notices (several seconds), and it comes back by itself (see `reconnects` in `/debug`), and `rsvp-bar.local` resolves again.
@@ -194,7 +216,8 @@ class BarTqdm(tqdm):
 | urgent nags too long | `kUrgentRebeepMs`, `kUrgentMaxMs` | 60 s, 300 s |
 | idle screen too dark / dims too soon | `kIdleDimPercent`, `kIdleDimAfterMs` | 8%, 20 s |
 | slow to notice Wi-Fi came back | `kReconnectAfterMs` | 10 s |
-| lanes go grey / alert / vanish too soon | `kMeterStaleMs`, `kStallAlertMs`, `kMeterAbandonMs`, `kMeterFinishedLingerMs` | 10 min, 15 min, 60 min, 10 min |
+| lanes go grey / alert / vanish too soon | `kMeterStaleMs`, `kStallAlertMs`, `kMeterAbandonMs`, `kMeterFinishedLingerMs` (keep `RUN_HEARTBEAT_S` in `barpush.sh` well below the first) | 10 min, 15 min, 60 min, 10 min |
+| `NO MOTION SENSOR` flashes up although the sensor works | raise `kImuLostMs` | 3 s |
 | screen updates feel choppy, or requests feel slow during floods | `kMinRenderGapMs`, `kMeterRedrawMs` | 100 ms, 250 ms |
 | sounds too quiet, harsh or inaudible | note tables in `PagerCues.h` (the speaker is weak below ~300 Hz) | |
 

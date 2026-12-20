@@ -261,6 +261,19 @@ int tinyScaleToFit(size_t chars, int maxWidthPx, int maxHeightPx) {
   return 0;
 }
 
+size_t twoLineBreak(const char *text, size_t maxChars) {
+  const size_t length = text == nullptr ? 0 : std::strlen(text);
+  if (length <= maxChars || maxChars == 0) {
+    return length;
+  }
+  for (size_t first = maxChars; first > 0; --first) {
+    if (text[first] == ' ' && length - (first + 1) <= maxChars) {
+      return first;
+    }
+  }
+  return maxChars;  // no usable space: fill the first line
+}
+
 void formatDuration(uint32_t seconds, char *out, size_t cap) {
   if (out == nullptr || cap == 0) {
     return;

@@ -85,7 +85,8 @@ void renderIdle(DisplayManager &display, const PagerSession &session, const Page
   if (noteCount > 0) {
     model.note = notes[(nowMs / kIdleNoteCycleMs) % noteCount];
   } else if (session.accessKey[0] != '\0') {
-    model.note = "KEY REQUIRED: ADD K=KEY TO EVERY REQUEST";
+    // No '=' here: the tiny font has no such glyph and would draw "K?KEY".
+    model.note = "KEY REQUIRED: SEND IT AS THE K PARAMETER";
   } else if (!lab::clock::valid()) {
     model.note = "CLOCK NOT SET YET - AGES ONLY FOR THIS SESSION";
   }

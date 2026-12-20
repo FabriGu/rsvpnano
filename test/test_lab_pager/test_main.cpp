@@ -15,6 +15,7 @@
 #include "lab/pager/core/PagerTuning.h"
 #include "lab/pager/core/Presenter.h"
 #include "lab/pager/core/ReconnectTimer.h"
+#include "lab/pager/core/SampleWatchdog.h"
 #include "lab/pager/core/UrlCodec.h"
 #include "lab/pager/core/WordPacer.h"
 
@@ -603,6 +604,58 @@ void test_meter_clear_inactive_keeps_running_lanes() {
   TEST_ASSERT_FALSE(board.clearInactive(kMeterStaleMs + 20));
 }
 
+// `bar run` posts state=running again every 4 minutes for as long as the
+// command runs; that is what keeps a healthy long job from looking dead.
+void test_meter_state_lane_with_a_heartbeat_never_stalls() {
+  MeterBoard board;
+  board.update(stateUpdate("train", LaneState::Running), 0);
+  const uint32_t heartbeatMs = 240000;
+  const uint32_t twoHoursMs = 2u * 3600000u;
+  TEST_ASSERT_TRUE(heartbeatMs < kMeterStaleMs);
+  int alerts = 0;
+  for (uint32_t now = 1000; now < twoHoursMs; now += 1000) {
+    if (now % heartbeatMs == 0) {
+      board.update(stateUpdate("train", LaneState::Running), now);
+    }
+    const MeterTick tick = board.tick(now);
+    alerts += tick.stalledLane >= 0 ? 1 : 0;
+    TEST_ASSERT_FALSE(tick.changed);
+    TEST_ASSERT_FALSE(MeterBoard::isStale(*board.displayLane(0), now));
+  }
+  TEST_ASSERT_EQUAL_INT(0, alerts);
+  TEST_ASSERT_EQUAL_UINT(1, board.count());
+  char status[40];
+  MeterBoard::formatStatus(*board.displayLane(0), twoHoursMs - 60000u, status, sizeof(status));
+  TEST_ASSERT_EQUAL_STRING("RUNNING 1H 59M", status);  // the heartbeat does not restart the clock
+  TEST_ASSERT_TRUE(board.update(stateUpdate("train", LaneState::Done), twoHoursMs).event ==
+                   MeterEvent::Done);
+  MeterBoard::formatStatus(*board.displayLane(0), twoHoursMs + 5000u, status, sizeof(status));
+  TEST_ASSERT_EQUAL_STRING("DONE IN 2H", status);
+}
+
+// The firmware reads the clock more than once per loop pass, so housekeeping
+// can run with a time slightly BEFORE the update it is looking at. That must
+// read as "just now", not as 49 days of silence.
+void test_meter_tick_older_than_the_update_removes_nothing() {
+  MeterBoard board;
+  board.update(valueUpdate("train", 14, 50), 5001);
+  board.update(stateUpdate("build", LaneState::Done), 6001);
+  const MeterTick tick = board.tick(5000);
+  TEST_ASSERT_FALSE(tick.changed);
+  TEST_ASSERT_EQUAL_INT(-1, tick.stalledLane);
+  TEST_ASSERT_EQUAL_UINT(2, board.count());
+  TEST_ASSERT_FALSE(MeterBoard::isStale(*board.displayLane(0), 5000));
+  // The real timeouts still work afterwards.
+  TEST_ASSERT_TRUE(board.tick(6001 + kMeterFinishedLingerMs).changed);
+  TEST_ASSERT_EQUAL_UINT(1, board.count());
+  // A tap clears finished and stale lanes: with the older clock a lane that
+  // was updated a moment "later" is not stale ("train", silent since 5001, is).
+  board.update(valueUpdate("fresh", 1, 10), 700001);
+  TEST_ASSERT_TRUE(board.clearInactive(700000));
+  TEST_ASSERT_EQUAL_UINT(1, board.count());
+  TEST_ASSERT_EQUAL_STRING("fresh", board.displayLane(0)->id);
+}
+
 void test_lane_state_parsing() {
   LaneState state = LaneState::Running;
   TEST_ASSERT_TRUE(parseLaneState("waiting", state));
@@ -830,6 +883,35 @@ void test_tiny_set_and_scale() {
   }
 }
 
+void test_two_line_break_for_a_long_question() {
+  // Fits: one line, nothing to break.
+  TEST_ASSERT_EQUAL_UINT(8, twoLineBreak("SHIP IT?", 43));
+  TEST_ASSERT_EQUAL_UINT(0, twoLineBreak("", 43));
+  TEST_ASSERT_EQUAL_UINT(0, twoLineBreak(nullptr, 43));
+
+  // 59 characters, 43 per line: breaks at the last space that fits line one.
+  const char *question = "Deploy build 4812 to production now or wait for QA signoff?";
+  TEST_ASSERT_EQUAL_UINT(59, std::strlen(question));
+  const size_t first = twoLineBreak(question, 43);
+  TEST_ASSERT_TRUE(first <= 43);
+  TEST_ASSERT_EQUAL_CHAR(' ', question[first]);
+  TEST_ASSERT_EQUAL_STRING("for QA signoff?", question + first + 1);
+  TEST_ASSERT_TRUE(std::strlen(question + first + 1) <= 43);
+
+  // The longest question the API takes fits two lines at any break.
+  char longest[kMaxQuestionChars + 1];
+  std::memset(longest, 'A', kMaxQuestionChars);
+  longest[kMaxQuestionChars] = '\0';
+  TEST_ASSERT_EQUAL_UINT(43, twoLineBreak(longest, 43));  // no space: mid-word
+  TEST_ASSERT_TRUE(kMaxQuestionChars - 43 <= 43);
+
+  // An early space is not used when it would leave too much for line two.
+  const char *lopsided = "A BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";  // 1 + 1 + 50
+  TEST_ASSERT_EQUAL_UINT(43, twoLineBreak(lopsided, 43));
+  // A space exactly at the limit is the break.
+  TEST_ASSERT_EQUAL_UINT(4, twoLineBreak("AAAA BBB", 4));
+}
+
 void test_duration_format() {
   char out[16];
   formatDuration(0, out, sizeof(out));
@@ -1053,6 +1135,16 @@ void test_ask_expires() {
   clamp.answer(0, 1);
   clamp.begin("Q", "A", "B", 999999, 0);
   TEST_ASSERT_EQUAL_UINT32(kAskMaxTimeoutS, clamp.remainingSeconds(0));
+}
+
+void test_ask_tick_older_than_the_question_does_not_expire_it() {
+  AskState ask;
+  const uint16_t id = ask.begin("SHIP IT", "YES", "NO", 30, 5001);
+  TEST_ASSERT_FALSE(ask.tick(5000));  // the loop's clock, read 1 ms before the request's
+  TEST_ASSERT_TRUE(ask.statusFor(id) == AskStatus::Pending);
+  TEST_ASSERT_EQUAL_UINT32(30, ask.remainingSeconds(5000));
+  TEST_ASSERT_FALSE(ask.tick(5001 + 29999));
+  TEST_ASSERT_TRUE(ask.tick(5001 + 30000));
 }
 
 void test_ask_tilt_answers_after_being_level() {
@@ -1360,6 +1452,41 @@ void test_reconnect_waits_then_retries_periodically() {
   timer.step(false, 100000);
   TEST_ASSERT_TRUE(timer.step(true, 103000) == ReconnectTimer::Action::Reconnected);
   TEST_ASSERT_EQUAL_UINT32(2, timer.attempts());
+}
+
+void test_sample_watchdog_notices_a_silent_sensor_and_its_return() {
+  SampleWatchdog dog;
+  dog.reset(true, 1000);
+  TEST_ASSERT_TRUE(dog.alive());
+  uint32_t now = 1000;
+  // A still bar: a sample every 100 ms, most loop passes without one.
+  uint32_t lastSample = now;
+  for (; now < 20000; now += 10) {
+    const bool sample = now % 100 == 0;
+    lastSample = sample ? now : lastSample;
+    TEST_ASSERT_TRUE(dog.step(sample, now) == SampleWatchdog::Event::None);
+  }
+  // The reads start failing: reported once, kImuLostMs after the last sample.
+  int lost = 0;
+  for (; now < lastSample + kImuLostMs + 5000; now += 10) {
+    if (dog.step(false, now) == SampleWatchdog::Event::Lost) {
+      ++lost;
+      TEST_ASSERT_TRUE(now - lastSample >= kImuLostMs);
+      TEST_ASSERT_TRUE(now - lastSample < kImuLostMs + 20);
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(1, lost);
+  TEST_ASSERT_FALSE(dog.alive());
+  // It answers again: reported once.
+  TEST_ASSERT_TRUE(dog.step(true, now) == SampleWatchdog::Event::Back);
+  TEST_ASSERT_TRUE(dog.step(true, now + 10) == SampleWatchdog::Event::None);
+  TEST_ASSERT_TRUE(dog.alive());
+
+  // No sensor at entry: never "lost", and it may still turn up.
+  SampleWatchdog absent;
+  absent.reset(false, 0);
+  TEST_ASSERT_TRUE(absent.step(false, kImuLostMs * 4) == SampleWatchdog::Event::None);
+  TEST_ASSERT_FALSE(absent.alive());
 }
 
 void test_access_key_parsing_and_matching() {
@@ -1829,6 +1956,102 @@ void test_presenter_ask_interrupting_a_replay_keeps_the_message_unread() {
   TEST_ASSERT_EQUAL_UINT16(id, rig.presenter.card()->id);
 }
 
+// Turning the bar over is a pick-up first (the raise fires well inside the
+// flip's hold time), so face-down usually interrupts a replay that the same
+// movement started. The message must not be swallowed.
+void test_presenter_face_down_during_a_replay_keeps_the_message_unread() {
+  Rig rig;
+  const uint16_t id = rig.say("the nightly build failed on step four");
+  rig.presenter.onRaise(rig.now);
+  rig.tick();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Replay);
+  rig.run(400);
+  rig.presenter.setFaceDown(true, rig.now);
+  rig.tick();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Dark);
+  TEST_ASSERT_EQUAL_UINT(1, rig.queue.unreadCount());
+  TEST_ASSERT_EQUAL_UINT(1, rig.queue.pendingCount());
+
+  rig.run(60000, 500);
+  rig.presenter.setFaceDown(false, rig.now);
+  rig.tick();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Summary);
+  TEST_ASSERT_EQUAL_UINT(1, rig.presenter.summaryCount());
+  rig.run(kDndSummaryMs + 100);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  TEST_ASSERT_EQUAL_UINT16(id, rig.presenter.card()->id);
+  TEST_ASSERT_EQUAL_INT(1, rig.chimes);  // it chimed when it arrived, not again
+
+  // The menu's do-not-disturb cuts a replay short the same way.
+  rig.tap();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Replay);
+  rig.presenter.setManualDnd(true, rig.now);
+  rig.tick();
+  TEST_ASSERT_EQUAL_UINT(1, rig.queue.pendingCount());
+}
+
+// A short message reopened from the history list is a card that has been
+// read. It stays until tapped, but only while nothing else wants the screen.
+void test_presenter_read_card_from_history_gives_way_to_new_messages() {
+  Rig rig;
+  const uint16_t old = rig.say("BUILD OK");
+  rig.tap();
+  rig.presenter.historyOpened();
+  rig.presenter.replayFromHistory(old, rig.now);
+  rig.tick();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  TEST_ASSERT_FALSE(rig.presenter.card()->unread);
+  rig.run(600000, 1000);  // ten minutes, nobody taps
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  TEST_ASSERT_EQUAL_UINT16(old, rig.presenter.card()->id);
+
+  const uint16_t urgent = rig.say("PROD IS DOWN", Priority::Urgent);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  TEST_ASSERT_EQUAL_UINT16(urgent, rig.presenter.card()->id);
+  TEST_ASSERT_TRUE(rig.presenter.cardUrgent());
+  TEST_ASSERT_EQUAL_UINT(0, rig.queue.pendingCount());
+  TEST_ASSERT_EQUAL_INT(1, rig.urgents);
+  rig.run(kUrgentRebeepMs + 1000, 200);
+  TEST_ASSERT_EQUAL_INT(2, rig.urgents);  // and it nags, as a visible urgent card does
+  rig.tap();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+
+  // A normal message takes the screen from a read card too.
+  rig.run(kChimeMinGapMs);
+  rig.presenter.replayFromHistory(old, rig.now);
+  rig.tick();
+  const uint16_t normal = rig.say("tests are green");
+  TEST_ASSERT_EQUAL_UINT16(normal, rig.presenter.card()->id);
+
+  // During do-not-disturb the read card is not pushed out by what is waiting.
+  rig.tap();
+  rig.presenter.setManualDnd(true, rig.now);
+  rig.say("held back for later");
+  rig.presenter.replayFromHistory(old, rig.now);
+  rig.run(5000);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  TEST_ASSERT_EQUAL_UINT16(old, rig.presenter.card()->id);
+}
+
+// Requests are stamped by the HTTP handlers; the loop's own clock can be a
+// millisecond behind them. Nothing that just arrived may be timed out by that.
+void test_presenter_tick_older_than_the_request_keeps_ask_and_meters() {
+  Rig rig;
+  rig.run(4000);
+  TEST_ASSERT_EQUAL_UINT16(1, rig.presenter.startAsk("SHIP IT", "YES", "NO", 120, rig.now + 1));
+  rig.presenter.updateMeter(valueUpdate("train", 14, 50), rig.now + 1);
+  rig.presenter.updateMeter(stateUpdate("build", LaneState::Done), rig.now + 1);
+  rig.tick();  // at rig.now: 1 ms before the requests
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Ask);
+  TEST_ASSERT_TRUE(rig.ask.pending());
+  TEST_ASSERT_EQUAL_UINT(2, rig.meters.count());
+  TEST_ASSERT_EQUAL_INT(1, rig.dones);
+  rig.run(1000);
+  TEST_ASSERT_TRUE(rig.ask.pending());
+  TEST_ASSERT_EQUAL_UINT(2, rig.meters.count());
+  TEST_ASSERT_EQUAL_UINT(0, rig.queue.count());  // no "STALLED" message either
+}
+
 void test_presenter_history_replay_and_clear() {
   Rig rig;
   const uint16_t shortId = rig.say("all good");
@@ -1933,6 +2156,8 @@ int main(int, char **) {
   RUN_TEST(test_meter_stale_then_exactly_one_stall_alert);
   RUN_TEST(test_meter_finished_and_abandoned_lanes_leave);
   RUN_TEST(test_meter_clear_inactive_keeps_running_lanes);
+  RUN_TEST(test_meter_state_lane_with_a_heartbeat_never_stalls);
+  RUN_TEST(test_meter_tick_older_than_the_update_removes_nothing);
   RUN_TEST(test_lane_state_parsing);
 
   RUN_TEST(test_url_decodes_percent_and_plus);
@@ -1945,6 +2170,7 @@ int main(int, char **) {
   RUN_TEST(test_fold_clamps_to_max_chars);
   RUN_TEST(test_fold_uses_the_firmware_map);
   RUN_TEST(test_tiny_set_and_scale);
+  RUN_TEST(test_two_line_break_for_a_long_question);
   RUN_TEST(test_duration_format);
   RUN_TEST(test_text_buf_json_and_truncation);
 
@@ -1957,6 +2183,7 @@ int main(int, char **) {
   RUN_TEST(test_ask_pending_then_answered_by_tap);
   RUN_TEST(test_ask_second_ask_is_refused_while_pending);
   RUN_TEST(test_ask_expires);
+  RUN_TEST(test_ask_tick_older_than_the_question_does_not_expire_it);
   RUN_TEST(test_ask_tilt_answers_after_being_level);
   RUN_TEST(test_ask_tilt_requires_prior_level);
   RUN_TEST(test_ask_tilt_needs_an_unbroken_hold);
@@ -1973,6 +2200,7 @@ int main(int, char **) {
 
   RUN_TEST(test_reconnect_waits_then_retries_periodically);
   RUN_TEST(test_access_key_parsing_and_matching);
+  RUN_TEST(test_sample_watchdog_notices_a_silent_sensor_and_its_return);
 
   RUN_TEST(test_presenter_starts_idle_and_dims);
   RUN_TEST(test_presenter_short_message_is_a_static_card);
@@ -1989,6 +2217,9 @@ int main(int, char **) {
   RUN_TEST(test_presenter_ask_tap_tilt_and_expiry);
   RUN_TEST(test_presenter_ask_while_face_down_ignores_tilt_and_touch);
   RUN_TEST(test_presenter_ask_interrupting_a_replay_keeps_the_message_unread);
+  RUN_TEST(test_presenter_face_down_during_a_replay_keeps_the_message_unread);
+  RUN_TEST(test_presenter_read_card_from_history_gives_way_to_new_messages);
+  RUN_TEST(test_presenter_tick_older_than_the_request_keeps_ask_and_meters);
   RUN_TEST(test_presenter_history_replay_and_clear);
   RUN_TEST(test_presenter_flood_never_leaves_a_dangling_card);
   RUN_TEST(test_presenter_revision_changes_only_when_something_did);

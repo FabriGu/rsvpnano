@@ -373,6 +373,7 @@ void ask(DisplayManager &display, const AskState &askState, uint32_t nowMs, int 
   const uint16_t dim = display.themeDim();
   const uint16_t background = display.themeBackground();
   constexpr int kQuestionHeight = 34;
+  constexpr int kQuestionLineGap = 3;  // between the two lines of a long question
   constexpr int kHalvesTop = 44;
   constexpr int kHalvesHeight = 104;
 
@@ -390,12 +391,30 @@ void ask(DisplayManager &display, const AskState &askState, uint32_t nowMs, int 
   const int questionW = width - 3 * kMargin - countdownW;
   const char *question = askState.question();
   if (allInTinySet(question)) {
+    const size_t length = std::strlen(question);
     int scale = 4;
-    while (scale > kSmallScale && tinyTextWidth(std::strlen(question), scale) > questionW) {
+    while (scale > kSmallScale && tinyTextWidth(length, scale) > questionW) {
       --scale;
     }
-    textLeft(display, question, kMargin, 4 + (kQuestionHeight - kTinyGlyphHeight * scale) / 2, word,
-             scale);
+    if (tinyTextWidth(length, scale) <= questionW) {
+      textLeft(display, question, kMargin, 4 + (kQuestionHeight - kTinyGlyphHeight * scale) / 2, word,
+               scale);
+    } else {
+      // Too long for one line even at the smallest scale (kMaxQuestionChars is
+      // more than fits beside the countdown): two lines, never off the screen.
+      const size_t perLine =
+          static_cast<size_t>(std::max(1, questionW / (kTinyGlyphAdvance * kSmallScale)));
+      const size_t first = twoLineBreak(question, perLine);
+      char line[kMaxQuestionChars + 1];
+      copyText(line, std::min(sizeof(line), first + 1), question);
+      textLeft(display, line, kMargin, kTopRowY, word);
+      const char *rest = question + first;
+      while (*rest == ' ') {
+        ++rest;
+      }
+      copyText(line, std::min(sizeof(line), perLine + 1), rest);  // clipped if it still overflows
+      textLeft(display, line, kMargin, kTopRowY + kSmallHeight + kQuestionLineGap, word);
+    }
   } else {
     drawLarge(display, question, kMargin, questionW, 4, kQuestionHeight, word, questionW);
   }

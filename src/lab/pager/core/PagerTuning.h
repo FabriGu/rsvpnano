@@ -85,6 +85,10 @@ constexpr float kFlipThresholdG = 0.75f;      // az * sign below -this = face-do
 constexpr float kFlipExitG = 0.50f;           // az * sign above -this = face-up again
 constexpr uint32_t kFlipHoldMs = 400;
 constexpr float kZCalibrateMinG = 0.80f;      // |az| needed to learn the Z sign
+// No motion sample for this long: the sensor is treated as gone (face-down is
+// cancelled, the idle screen says so) until samples come back. Above the
+// sensor's own 2 s back-off after failed reads.
+constexpr uint32_t kImuLostMs = 3000;
 
 // --- Touch -----------------------------------------------------------------
 // A tap only counts if the finger came down this long after the screen last

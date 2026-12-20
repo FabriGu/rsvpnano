@@ -25,8 +25,10 @@ class PagerNet {
   // owns it until stop().
   bool connect(const String &ssid, const String &password, const net::WifiProgress &progress);
 
-  // Every loop: reconnect state machine, then server.handleClient(). Never blocks
-  // beyond what the WebServer needs to read one request.
+  // Every loop: reconnect state machine, then server.handleClient(). No delays
+  // of its own, but the pinned WebServer reads a whole request before it
+  // returns: a client that stalls mid-request holds the loop for up to 5 s
+  // (docs/lab/pager.md, "Known limits").
   void update(WebServer &server, uint32_t nowMs);
 
   // Idempotent: server, mDNS and radio off.

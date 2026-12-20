@@ -105,6 +105,7 @@ class Presenter {
   void promote(uint32_t nowMs);
   void startReplay(uint32_t nowMs);
   void stopReplay();
+  void interruptReplay();  // stops a replay and puts its message back, unread
   void releaseCard();   // puts an unread card back in the queue
   void enterDnd();
   void leaveDnd(uint32_t nowMs);

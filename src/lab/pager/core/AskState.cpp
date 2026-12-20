@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerText.h"
 
 namespace lab::pager {
@@ -54,7 +55,7 @@ uint32_t AskState::remainingSeconds(uint32_t nowMs) const {
   if (!pending()) {
     return 0;
   }
-  const uint32_t elapsed = nowMs - startMs_;
+  const uint32_t elapsed = elapsedMs(nowMs, startMs_);
   return elapsed >= timeoutMs_ ? 0 : (timeoutMs_ - elapsed + 999u) / 1000u;
 }
 
@@ -104,7 +105,7 @@ bool AskState::feedTilt(float longAxisG, uint32_t nowMs) {
 }
 
 bool AskState::tick(uint32_t nowMs) {
-  if (!pending() || nowMs - startMs_ < timeoutMs_) {
+  if (!pending() || elapsedMs(nowMs, startMs_) < timeoutMs_) {
     return false;
   }
   status_ = AskStatus::Expired;

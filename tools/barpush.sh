@@ -7,6 +7,7 @@
 #   bar meter -r ID                              remove a lane
 #   bar ask [-T SECONDS] QUESTION [A [B]]        exit 0 = A, 1 = B, 2 = expired / unreachable
 #   bar run [-i ID] [-l LABEL] -- COMMAND...     lane while it runs; exits with COMMAND's status
+#                                                (says "still running" every 4 minutes, however long)
 #   bar status | bar debug
 #   bar --dry-run ...                            print the curl command instead of sending
 #
@@ -23,10 +24,14 @@ BAR_HOST="${BAR_HOST:-rsvp-bar.local}"
 BAR_KEY="${BAR_KEY:-}"
 DRY_RUN=0
 CURL=(curl -4 -s -m 2 --connect-timeout 1)
+# `bar run` repeats "running" this often. Keep it well under the bar's
+# kMeterStaleMs (10 minutes): a lane that hears nothing goes grey after 10
+# minutes and is reported STALLED after 15.
+RUN_HEARTBEAT_S=240
 REPLY_TEXT=""
 
 usage() {
-  sed -n '2,19s/^# \{0,1\}//p' "$0" >&2
+  sed -n '2,20s/^# \{0,1\}//p' "$0" >&2
 }
 
 # Every byte as %XX: dull, but right for any text in any locale.
@@ -222,6 +227,24 @@ cmd_ask() {
   return 2
 }
 
+# run_heartbeat ID LABEL: tells the bar the job is still running, every
+# RUN_HEARTBEAT_S, until it gets TERM. Silence is how the bar notices a job that
+# died without saying so; a healthy long job must not look like one.
+run_heartbeat() {
+  local id="$1" label="$2" nap=""
+  # TERM during the sleep ends at once; during a request it waits for that
+  # request (2 s at most), so none can arrive after the final DONE / FAILED.
+  trap '[ -n "$nap" ] && kill "$nap" 2>/dev/null; exit 0' TERM
+  while kill -0 $$ 2>/dev/null; do  # the wrapper itself was killed: stop
+    sleep "$RUN_HEARTBEAT_S" &
+    nap=$!
+    wait "$nap"
+    nap=""
+    # An unreachable bar is reported once, by the final post.
+    meter_send "$id" "" "" "$label" "" running
+  done
+}
+
 cmd_run() {
   local id="" label="" opt OPTIND=1
   while getopts "i:l:" opt; do
@@ -244,16 +267,24 @@ cmd_run() {
 
   if [ "$DRY_RUN" = 1 ]; then
     meter_send "$id" "" "" "$label" "" running
-    printf '# then run: %s\n' "$*"
+    printf '# then run: %s   (repeating the line above every %s s)\n' "$*" "$RUN_HEARTBEAT_S"
     meter_send "$id" "" "" "$label" "EXIT 0 AFTER 0S" done
     return 0
   fi
 
   meter_send "$id" "" "" "$label" "" running || echo "bar: $BAR_HOST unreachable (run $id)" >&2
-  local start code elapsed state note
+  local start code elapsed state note heartbeat
   start="$(date +%s)"
+  run_heartbeat "$id" "$label" &
+  heartbeat=$!
+  # Ctrl-C ends COMMAND, not this wrapper: the lane still gets its FAILED and
+  # the heartbeat is still stopped.
+  trap ':' INT TERM HUP
   "$@"
   code=$?
+  trap - INT TERM HUP
+  kill "$heartbeat" 2>/dev/null
+  wait "$heartbeat" 2>/dev/null
   elapsed="$(human $(($(date +%s) - start)))"
   if [ "$code" -eq 0 ]; then
     state=done

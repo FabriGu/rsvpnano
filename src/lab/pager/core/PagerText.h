@@ -40,6 +40,13 @@ int tinyTextWidth(size_t chars, int scale);
 // 0 when even the smallest does not fit.
 int tinyScaleToFit(size_t chars, int maxWidthPx, int maxHeightPx);
 
+// Where to break `text` (single spaces, as foldText leaves it) so that it fits
+// two lines of at most maxChars characters: the number of characters on the
+// first line. The second line starts after the space at that position. Breaks
+// at the last space that leaves both lines short enough, else in mid-word.
+// Returns the whole length when the text fits on one line.
+size_t twoLineBreak(const char *text, size_t maxChars);
+
 // "42S", "41M", "1H 12M", "3D 4H".
 void formatDuration(uint32_t seconds, char *out, size_t cap);
 

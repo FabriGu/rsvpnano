@@ -5,7 +5,9 @@
 //
 // This file only wires things together. What the Pager does is decided by
 // lab::pager::Presenter (core/, host-tested); here sensors become events, cues
-// become notes and the current view becomes a screen. update() never blocks.
+// become notes and the current view becomes a screen. update() has no delays of
+// its own; the one thing in it that can stall is the web server reading a slow
+// request (see "Known limits" in the doc).
 #include <WebServer.h>
 
 #include <algorithm>
@@ -29,6 +31,7 @@
 #include "lab/pager/PagerSession.h"
 #include "lab/pager/PagerViews.h"
 #include "lab/pager/core/PagerText.h"
+#include "lab/pager/core/SampleWatchdog.h"
 #include "lab/pager/core/WordPacer.h"
 
 namespace lab {
@@ -94,14 +97,22 @@ class PagerMode final : public Mode {
     log::begin(host.storageReady());
     if (log::loadAccessKey(gSession.accessKey, sizeof(gSession.accessKey)) == log::KeyResult::BadFile) {
       // Someone wanted a key: never fall back to running without one.
-      leave(host, "PAGER.CONF KEY UNUSABLE", "/CONFIG/PAGER.CONF NEEDS KEY=LETTERS-AND-DIGITS");
+      // (No '=' in the text: the tiny font has no such glyph.)
+      leave(host, "PAGER.CONF KEY UNUSABLE", "/CONFIG/PAGER.CONF: THE KEY MUST BE LETTERS AND DIGITS");
       return;
     }
 
     screens::notice(host.display(), "CONNECTING", ssid.c_str());
     if (!gNet.connect(ssid, password, nullptr)) {
-      leave(host, "WI-FI FAILED", ssid.c_str());
-      return;
+      if (!autoStartOn(host)) {
+        leave(host, "WI-FI FAILED", ssid.c_str());
+        return;
+      }
+      // AUTO-START is on, so this is a desk display, and it may simply have
+      // booted faster than the router (a power cut restarts both). Stay open,
+      // showing OFFLINE: PagerNet keeps asking every kReconnectAfterMs and
+      // starts the server when the network appears.
+      Serial.println("[pager] no Wi-Fi yet; AUTO-START is on, so staying open and retrying");
     }
     if (!gRoutesRegistered) {
       api::registerRoutes(gServer, gSession, gNet);
@@ -113,7 +124,8 @@ class PagerMode final : public Mode {
     syncPending_ = true;
 
     MotionSensor &sensor = MotionSensor::instance();
-    gSession.imuOk = sensor.begin();
+    imuPresent_ = sensor.begin();
+    gSession.imuOk = imuPresent_;
     gSession.flip.reset();
     gSession.flip.configure(host.prefs().getChar(kPrefZSign, 0));
     gSession.raise.reset();
@@ -139,6 +151,7 @@ class PagerMode final : public Mode {
     lastRenderMs_ = startMs;
     lastOnline_ = false;
     forceRender_ = true;
+    imuWatchdog_.reset(imuPresent_, startMs);
     if (gSession.imuOk && !gSession.flip.calibrated()) {
       stage_ = Stage::Calibrate;
       stageStartMs_ = startMs;
@@ -160,7 +173,7 @@ class PagerMode final : public Mode {
     light_ = Light::Normal;
   }
 
-  void update(Host &host, uint32_t nowMs) override {
+  void update(Host &host, uint32_t) override {
     if (!entered_) {
       return;
     }
@@ -177,7 +190,14 @@ class PagerMode final : public Mode {
     }
 
     Presenter &presenter = gSession.presenter;
-    gNet.update(gServer, nowMs);  // runs the HTTP handlers
+    gNet.update(gServer, millis());  // runs the HTTP handlers
+    // One clock for the rest of this pass, read here and not taken from the
+    // App. The App's value is from the top of its loop, so it is older than
+    // what the handlers above and enter() stamped with millis(), and
+    // "now - then" with `then` in the future is 49 days: questions expired and
+    // lanes vanished the moment they arrived, and the calibration prompt
+    // closed on its first frame.
+    const uint32_t nowMs = millis();
     lab::sound::tick(nowMs);
     pollMotion(host, nowMs);
     presenter.tick(nowMs, lab::clock::epochUtc(), host.readerWpm());
@@ -325,11 +345,38 @@ class PagerMode final : public Mode {
   }
 
   void pollMotion(Host &host, uint32_t nowMs) {
-    MotionSample sample;
-    if (!gSession.imuOk || !MotionSensor::instance().poll(nowMs, sample)) {
-      return;
+    if (!imuPresent_) {
+      return;  // no sensor at entry: the idle screen says so
     }
     Presenter &presenter = gSession.presenter;
+    MotionSample sample;
+    const bool gotSample = MotionSensor::instance().poll(nowMs, sample);
+    switch (imuWatchdog_.step(gotSample, nowMs)) {
+      case SampleWatchdog::Event::Lost:
+        // A sensor that cannot report "face-up" must not keep the bar dark and
+        // deaf to touch: face-down ends here, and the idle screen says why
+        // pick-up, tilt and face-down have stopped working.
+        Serial.printf("[pager] motion sensor silent for %lu ms; face-down and pick-up are off\n",
+                      static_cast<unsigned long>(kImuLostMs));
+        gSession.imuOk = false;
+        gSession.haveSample = false;
+        gSession.flip.reset();  // keeps the learned Z sign
+        gSession.raise.reset();
+        presenter.setFaceDown(false, nowMs);
+        forceRender_ = true;
+        break;
+      case SampleWatchdog::Event::Back:
+        Serial.println("[pager] motion sensor is answering again");
+        gSession.imuOk = true;
+        forceRender_ = true;
+        break;
+      case SampleWatchdog::Event::None:
+      default:
+        break;
+    }
+    if (!gotSample) {
+      return;
+    }
     gSession.lastSample = sample;
     gSession.haveSample = true;
     switch (gSession.flip.feed(sample.az, sample.tMs)) {
@@ -486,6 +533,8 @@ class PagerMode final : public Mode {
 
   void onHistoryTouch(Host &host, const Input::Event &event, uint32_t nowMs) {
     stageStartMs_ = nowMs;  // any touch keeps the list open
+    // ...and counts as use, or the idle screen would come back already dimmed.
+    gSession.presenter.noteActivity(nowMs);
     const ListMenu::Action action = menu_.onTouch(event, nowMs);
     if (action == ListMenu::Action::Moved) {
       menu_.render(host.display());
@@ -535,6 +584,8 @@ class PagerMode final : public Mode {
   Light light_ = Light::Normal;
   bool syncPending_ = false;
   bool xFlip_ = false;
+  bool imuPresent_ = false;  // the sensor answered at entry
+  SampleWatchdog imuWatchdog_;
 
   core::TouchTracker tracker_;
   bool tapCounts_ = false;
