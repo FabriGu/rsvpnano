@@ -42,7 +42,8 @@ class NoteSequencer {
   bool push(const Note &note);
   // Drops everything queued and cuts the sounding note (with a short release).
   void clear();
-  // True when nothing is queued and nothing is sounding.
+  // True when nothing is queued and nothing is sounding. Producer side: a note
+  // pushed from this thread is never reported idle before it has played.
   bool idle() const;
   // Back to the freshly constructed state. Only while no render() can be
   // running (the audio task is stopped).

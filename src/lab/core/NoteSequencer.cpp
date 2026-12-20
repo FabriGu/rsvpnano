@@ -29,11 +29,19 @@ bool NoteSequencer::push(const Note &note) {
 
 void NoteSequencer::clear() { clearRequests_.fetch_add(1, std::memory_order_release); }
 
+// Called from the producer thread while render() may be running on the audio
+// task. The order of the loads matters: the ring is read BEFORE sounding_, and
+// render() raises sounding_ BEFORE it pops. So if this sees the ring empty
+// because a note was just popped, the load of sounding_ that follows is
+// guaranteed to see that note as sounding (or already finished). Reading
+// sounding_ first would leave a window, on the silent -> first note
+// transition, in which a note that has not played yet looks idle.
 bool NoteSequencer::idle() const {
-  return !sounding_.load(std::memory_order_acquire) &&
-         head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire) &&
-         clearRequests_.load(std::memory_order_acquire) ==
-             clearHandled_.load(std::memory_order_acquire);
+  const bool queueEmpty =
+      head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire);
+  const bool clearsHandled = clearRequests_.load(std::memory_order_acquire) ==
+                             clearHandled_.load(std::memory_order_acquire);
+  return queueEmpty && clearsHandled && !sounding_.load(std::memory_order_acquire);
 }
 
 void NoteSequencer::reset() {
@@ -85,14 +93,20 @@ void NoteSequencer::render(int16_t *mono, size_t frames) {
 
   for (size_t i = 0; i < frames; ++i) {
     if (framesLeft_ == 0) {
+      // Raise sounding_ before the note leaves the ring (see idle()): between
+      // the pop and the first rendered frame the note is in neither place.
+      const bool queued =
+          head_.load(std::memory_order_acquire) != tail_.load(std::memory_order_relaxed);
+      if (queued) {
+        sounding_.store(true, std::memory_order_release);
+      }
       Note next;
-      if (!pop(next)) {
+      if (!queued || !pop(next)) {
         sounding_.store(false, std::memory_order_release);
         std::fill(mono + i, mono + frames, static_cast<int16_t>(0));
         return;
       }
       beginNote(next);
-      sounding_.store(true, std::memory_order_release);
       if (framesLeft_ == 0) {
         mono[i] = 0;
         continue;

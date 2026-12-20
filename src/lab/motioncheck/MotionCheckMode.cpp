@@ -3,11 +3,14 @@
 //
 //   - the dot on the ruler must roll to the LOW end of the bar; if it climbs,
 //     tap the screen once (this stores pref lab_xflip, which lab::longAxisG
-//     applies for every mode)
+//     applies for every mode). Only a quick tap counts: a thumb resting on
+//     the glass while you tilt the bar must not flip the calibration.
 //   - AX/AY/AZ should read about 1 g in total when the bar is still
 //   - the HP bar shows how hard a shake is against the 0.6 / 0.9 / 1.2 g
 //     thresholds the picks use
 //   - RATE is how many new samples per second the main loop really gets
+//   - the header turns to IMU READ FAIL, and the readings are hidden, as soon
+//     as the sensor stops answering while the screen is open
 #include <cmath>
 #include <cstdio>
 
@@ -26,6 +29,10 @@ namespace {
 constexpr uint32_t kRedrawMs = 100;         // the full-screen flush takes about 35 ms
 constexpr uint32_t kPeakHoldMs = 1500;      // how long the HP peak marker stays
 constexpr uint32_t kGravityTauMs = 120;     // smoothing of the ruler dot
+// No new sample for this long = the IMU stopped answering. A healthy sensor
+// delivers one at least every MotionSensor::kDuplicateTimeoutMs (100 ms) even
+// when perfectly still, so this only trips on real read failures.
+constexpr uint32_t kSampleStaleMs = 500;
 constexpr int kTextScale = 2;
 constexpr int kMarginX = 20;
 constexpr int kRulerY = 34;
@@ -61,7 +68,9 @@ class MotionCheckMode final : public Mode {
     peakG_ = 0.0f;
     peakMs_ = nowMs;
     shakeSeen_ = false;
-    lastSampleMs_ = nowMs;
+    // millis(), not nowMs: begin() and enableGyro() above block for a while,
+    // and the stale-sample timeout must start counting after them.
+    lastSampleMs_ = millis();
     lastRedrawMs_ = nowMs - kRedrawMs;
     tracker_.cancel();
   }
@@ -100,7 +109,7 @@ class MotionCheckMode final : public Mode {
     } else if (event.gesture == Input::Gesture::TouchMove) {
       tracker_.move(event.x, event.y);
     } else if (Input::isTouchReleaseGesture(event.gesture) && tracker_.active()) {
-      if (tracker_.release(event.x, event.y, nowMs).isTap) {
+      if (core::isDeliberateTap(tracker_.release(event.x, event.y, nowMs))) {
         flip_ = !flip_;
         if (host.prefs().putBool(kPrefAxisFlip, flip_) == 0) {
           Serial.println("[lab-motion] could not save lab_xflip");
@@ -122,14 +131,23 @@ class MotionCheckMode final : public Mode {
 
     display.canvasClear();
 
-    // Header: sensor status and delivered sample rate.
+    // Header: sensor status and delivered sample rate. The status is live: a
+    // sensor that answered in enter() and then went quiet must not keep
+    // reading "IMU OK" over frozen numbers.
     MotionSensor &sensor = MotionSensor::instance();
+    const uint32_t nowMs = millis();
+    const uint32_t sampleAgeMs = nowMs - lastSampleMs_;
+    const bool readFailing = imuOk_ && sampleAgeMs > kSampleStaleMs;
     display.canvasTinyText("MOTION CHECK", kMarginX, kRowHeader, word, kTextScale);
-    std::snprintf(line, sizeof(line), "%s  %s  %d HZ", imuOk_ ? "IMU OK" : "IMU MISSING",
-                  gyroOk_ ? "GYRO OK" : (imuOk_ ? "GYRO FAIL" : "GYRO -"),
-                  static_cast<int>(sensor.measuredRateHz() + 0.5f));
+    if (readFailing) {
+      std::snprintf(line, sizeof(line), "IMU READ FAIL  0 HZ");
+    } else {
+      std::snprintf(line, sizeof(line), "%s  %s  %d HZ", imuOk_ ? "IMU OK" : "IMU MISSING",
+                    gyroOk_ ? "GYRO OK" : (imuOk_ ? "GYRO FAIL" : "GYRO -"),
+                    static_cast<int>(sensor.measuredRateHz() + 0.5f));
+    }
     display.canvasTinyText(line, width - kMarginX - display.canvasTinyTextWidth(line, kTextScale),
-                           kRowHeader, imuOk_ && gyroOk_ ? dim : focus, kTextScale);
+                           kRowHeader, imuOk_ && gyroOk_ && !readFailing ? dim : focus, kTextScale);
 
     // Ruler: the dot sits where a ball would roll to.
     const int rulerLeft = kMarginX + kDotSize;
@@ -143,7 +161,7 @@ class MotionCheckMode final : public Mode {
       display.canvasFillRect(tickX, kRulerY - half, 1, half * 2 + 1, dim);
     }
     const float longG = core::clampf(gravityLongAxis_.value(), -1.0f, 1.0f);
-    if (haveSample_) {
+    if (haveSample_ && !readFailing) {
       const int dotX = rulerCenter + static_cast<int>(longG * static_cast<float>(rulerHalf));
       display.canvasFillRect(dotX - kDotSize / 2, kRulerY - kDotSize / 2, kDotSize, kDotSize, focus);
     }
@@ -151,6 +169,14 @@ class MotionCheckMode final : public Mode {
     if (!imuOk_) {
       display.canvasTinyText("NO MOTION SENSOR FOUND - MOTION MODES WILL NOT WORK", kMarginX, kRowTilt,
                              focus, kTextScale);
+    } else if (readFailing) {
+      // Stale readings are hidden on purpose: frozen numbers and a still dot
+      // look exactly like a healthy sensor lying on a table.
+      std::snprintf(line, sizeof(line), "NO SAMPLE FOR %lu S - IMU STOPPED ANSWERING",
+                    static_cast<unsigned long>(sampleAgeMs / 1000));
+      display.canvasTinyText(line, kMarginX, kRowTilt, focus, kTextScale);
+      display.canvasTinyText("READINGS HIDDEN - SERIAL LOG: (LAB-IMU)", kMarginX, kRowAccel, focus,
+                             kTextScale);
     } else {
       const float total = core::length(core::Vec3{sample_.ax, sample_.ay, sample_.az});
       std::snprintf(line, sizeof(line), "TILT %+03d DEG  FLIP %s  DOT CLIMBS? TAP",
@@ -198,7 +224,6 @@ class MotionCheckMode final : public Mode {
     }
 
     // Shake: the default detector (0.9 g, 3 alternating crossings).
-    const uint32_t nowMs = millis();
     if (shakeSeen_) {
       const uint32_t agoMs = nowMs - shakeMs_;
       std::snprintf(line, sizeof(line), "SHAKE %lu.%lu S AGO (0.9 G X3)",

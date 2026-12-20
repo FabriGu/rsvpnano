@@ -61,7 +61,7 @@ closes the mode without calling `onTextEntry`.
 | `userBrightnessPercent()`, `batteryPercent()`, `batteryPresent()` | |
 | `requestExit()` | deferred to the next loop, safe from any handler |
 | `requestTextEntry(title, prompt, initial, maxLen)` | opens the on-screen keyboard |
-| `setAutoOpenOnBoot(id)` | pref `lab_boot`; the mode is reopened once after boot (after the boot book and the update check), only if the reader is still paused; `nullptr` clears |
+| `setAutoOpenOnBoot(id)` | pref `lab_boot`; the mode is reopened once after boot (after the boot book and the update check), only if the reader is still paused and no button or touch input has arrived since boot; if the update prompt opens first, it is reopened after the prompt is answered; `nullptr` clears |
 | `currentPosition(path, index)`, `savedPositionFor(path)` | reading positions; `kNoSavedPosition` when unknown |
 | `openBookAt(path, index, expectFirstWord, stayInLab)` | `Ok`, `BookNotFound`, or `BookChanged`; on failure the previous book is reloaded |
 
@@ -129,10 +129,13 @@ constant to change if it is off.
 1. **Lab > Motion check first.**
    - Header says `IMU OK` and `GYRO OK`. `IMU MISSING`: check the address in
      `WaveshareLcd349::ImuWiring::kAddress` (the code also tries 0x6A).
+     `IMU READ FAIL` (readings hidden): the sensor answered at first and then
+     stopped for more than 500 ms; see `[lab-imu]` in the serial log.
      `GYRO FAIL`: check `kCtrl3Gyro1024dps224Hz` and the CTRL7 bit in
      `src/lab/hal/MotionSensor.cpp`.
    - Tilt the bar: the dot must roll to the **low** end. If it climbs, tap the
-     screen once (stores `lab_xflip`). If it is wrong in only one of the two
+     screen once (stores `lab_xflip`). Only a quick tap counts (350 ms,
+     `kGestureDeliberateTapMaxMs`), so a resting thumb cannot flip it. If it is wrong in only one of the two
      hand settings, the bug is in `lab::core::longAxisSign`.
    - Lying still, AX/AY/AZ total about 1 g (`MotionSensor::kAccelGPerLsb`).
    - `RATE` reads roughly 60 to 125 Hz. Much lower means the loop is slow;
@@ -142,8 +145,9 @@ constant to change if it is off.
      `src/lab/core/ShakeDetector.h` (each pick has its own config).
    - Slowly rotate the bar: the three GYRO numbers move and return to about 0
      (`MotionSensor::kGyroDpsPerLsb`).
-2. **Lab > Volume.** Each tap plays one tone at the new level. No tone: see
-   the serial log (`[lab-audio]`). Too loud or quiet: `lab::audio::kDacLevels`.
+2. **Lab > Volume.** Each tap plays one tone at the new level. A
+   "Speaker unavailable" notice means the Lab audio path did not start: see
+   the serial log (`[lab-audio]`). No notice and no tone: check the speaker. Too loud or quiet: `lab::audio::kDacLevels`.
    The reader's own beep is unchanged and stays at its old level.
 3. **Lab > Set clock (Wi-Fi)**, after choosing a network in Settings > Wi-Fi.
    It should show the local date and time and `Saved to RTC`. Power-cycle and

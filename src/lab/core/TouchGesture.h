@@ -11,6 +11,11 @@ constexpr int kGestureSwipeThresholdPx = 40;
 constexpr int kGestureAxisBiasPx = 12;
 constexpr int kGestureTapSlopPx = 26;
 
+// A tap that changes a stored setting must be a deliberate one: isTap alone
+// has no time limit, so a thumb resting on the glass and then lifting counts.
+// Slightly above Input's own 300 ms tap limit, measured on the same clock.
+constexpr uint32_t kGestureDeliberateTapMaxMs = 350;
+
 // What a finished touch amounted to. Exactly one of isTap / isHSwipe / isVSwipe
 // is true, or none (a drag that was neither).
 struct TouchGesture {
@@ -37,6 +42,11 @@ inline TouchGesture classifyRelease(int dx, int dy, uint32_t durationMs) {
     gesture.isTap = true;
   }
   return gesture;
+}
+
+// A quick tap: within tap slop AND released within kGestureDeliberateTapMaxMs.
+inline bool isDeliberateTap(const TouchGesture &gesture) {
+  return gesture.isTap && gesture.durationMs <= kGestureDeliberateTapMaxMs;
 }
 
 // Tracks one finger from TouchStart to its release. Feed it the raw events and

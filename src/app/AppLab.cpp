@@ -361,6 +361,24 @@ void App::maybeAutoOpenLab(uint32_t nowMs) {
     if (state_ == AppState::Booting || pendingBootBookLoad_ || otaCheckInProgress_) {
         return;
     }
+
+    // The update check can take many seconds, and "Paused" is also the state of
+    // someone scrubbing, changing WPM or reading the context view. Any input
+    // since boot means the device is in use. (labLastInputMs_ is 0 until the
+    // first input event; the power-on button hold does not produce one.) Input
+    // given to the update prompt is not use of the reader, hence the latch.
+    const bool usedSinceBoot = !labAutoOpenAwaitingPrompt_ && labLastInputMs_ != 0;
+
+    // The update prompt goes first. It opened in this same loop iteration (see
+    // App::update), so do not give up for the whole boot: wait for the answer,
+    // then auto-open if the reader is paused again. Otherwise a unit with an
+    // update waiting would never come back as its auto-start mode.
+    const bool updatePromptUp = otaUpdatePromptPending_
+        || (state_ == AppState::Menu && menuScreen_ == MenuScreen::UpdateConfirm);
+    if (updatePromptUp && !usedSinceBoot) {
+        labAutoOpenAwaitingPrompt_ = true;
+        return;
+    }
     labAutoOpenChecked_ = true;
 
     const String modeId = preferences_.getString(lab::kPrefBootMode, "");
@@ -372,10 +390,11 @@ void App::maybeAutoOpenLab(uint32_t nowMs) {
         Serial.printf("[lab] auto-open skipped: unknown mode '%s'\n", modeId.c_str());
         return;
     }
-    // Only from the paused reader: if the user already started reading or opened
-    // a menu, or an update prompt is waiting, leave them where they are.
-    if (state_ != AppState::Paused || otaUpdatePromptPending_) {
-        Serial.printf("[lab] auto-open skipped: device in use (state=%s)\n", stateName(state_));
+    // Only from the untouched, paused reader: if the user already started
+    // reading or opened a menu, leave them where they are.
+    if (state_ != AppState::Paused || usedSinceBoot) {
+        Serial.printf("[lab] auto-open skipped: device in use (state=%s input=%s)\n", stateName(state_),
+                      usedSinceBoot ? "yes" : "no");
         return;
     }
 
@@ -459,7 +478,12 @@ void App::selectLabMenuItem(uint32_t nowMs) {
             delay(kLabVolumeCueTailMs);
             lab::sound::end();
         } else {
+            // This row doubles as the audio self-test, so a dead audio path has
+            // to be said on screen: without it the new level looks like success.
             Serial.println("[lab] volume saved; speaker unavailable so no test tone");
+            display_.renderStatus("Volume", "Speaker unavailable", "No test tone");
+            delay(kLabNoticeMs);
+            renderLabMenu();
         }
         return;
     }

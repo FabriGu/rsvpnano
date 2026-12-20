@@ -457,6 +457,52 @@ void test_note_sequencer_clear_cuts_queue() {
   TEST_ASSERT_TRUE(sequencer.idle());
 }
 
+// idle() is what a caller polls to know its cue has finished (and then stops
+// the audio engine), so it must stay false from the push until the last frame
+// of the last note has been rendered, at every block boundary. The cross-task
+// ordering behind this (render() raises "sounding" before it pops; idle() reads
+// the ring before "sounding") cannot be raced in a single-threaded test.
+void test_note_sequencer_idle_only_after_the_note_has_played() {
+  lab::core::NoteSequencer sequencer;
+  int16_t frame = 0;
+  // Silent blocks first: the bug class is on the silent -> first note edge.
+  for (int i = 0; i < 8; ++i) {
+    sequencer.render(&frame, 1);
+    TEST_ASSERT_TRUE(sequencer.idle());
+  }
+
+  const size_t noteFrames = 16000 * 5 / 1000;  // 5 ms = 80 frames
+  TEST_ASSERT_TRUE(sequencer.push({880, 5, 1.0f, lab::core::Wave::Sine}));
+  TEST_ASSERT_FALSE(sequencer.idle());  // queued, not yet popped
+  for (size_t i = 0; i + 1 < noteFrames; ++i) {
+    sequencer.render(&frame, 1);
+    TEST_ASSERT_FALSE(sequencer.idle());  // popped and sounding
+  }
+  // A second note queued while the first is on its last frame keeps it busy.
+  TEST_ASSERT_TRUE(sequencer.push({660, 5, 1.0f, lab::core::Wave::Sine}));
+  for (size_t i = 0; i < noteFrames; ++i) {
+    sequencer.render(&frame, 1);
+    TEST_ASSERT_FALSE(sequencer.idle());
+  }
+  sequencer.render(&frame, 1);  // last frame of the second note
+  TEST_ASSERT_TRUE(sequencer.idle());
+
+  // A zero-length note makes no sound and does not leave the sequencer busy.
+  TEST_ASSERT_TRUE(sequencer.push({880, 0, 1.0f, lab::core::Wave::Sine}));
+  TEST_ASSERT_FALSE(sequencer.idle());
+  sequencer.render(&frame, 1);
+  TEST_ASSERT_EQUAL_INT16(0, frame);
+  sequencer.render(&frame, 1);
+  TEST_ASSERT_TRUE(sequencer.idle());
+
+  // reset() (audio task stopped) returns to idle even mid-note.
+  TEST_ASSERT_TRUE(sequencer.push({880, 100, 1.0f, lab::core::Wave::Sine}));
+  sequencer.render(&frame, 1);
+  TEST_ASSERT_FALSE(sequencer.idle());
+  sequencer.reset();
+  TEST_ASSERT_TRUE(sequencer.idle());
+}
+
 // ---------------------------------------------------------------------------
 // ClockMath
 // ---------------------------------------------------------------------------
@@ -642,6 +688,15 @@ void test_touch_gesture_classification() {
   TEST_ASSERT_FALSE(classifyRelease(27, 0, 80).isTap);
   TEST_ASSERT_TRUE(classifyRelease(0, 0, 5000).isTap);        // duration is reported, not judged
 
+  // A setting-changing tap must also be quick: a resting thumb is not one.
+  using lab::core::isDeliberateTap;
+  TEST_ASSERT_TRUE(isDeliberateTap(classifyRelease(4, -3, 80)));
+  TEST_ASSERT_TRUE(isDeliberateTap(classifyRelease(0, 0, lab::core::kGestureDeliberateTapMaxMs)));
+  TEST_ASSERT_FALSE(isDeliberateTap(classifyRelease(0, 0, lab::core::kGestureDeliberateTapMaxMs + 1)));
+  TEST_ASSERT_FALSE(isDeliberateTap(classifyRelease(0, 0, 5000)));  // long stationary grip
+  TEST_ASSERT_FALSE(isDeliberateTap(classifyRelease(60, 0, 80)));   // a quick swipe is not a tap
+  TEST_ASSERT_FALSE(isDeliberateTap(lab::core::TouchGesture{}));    // stray release
+
   TEST_ASSERT_TRUE(classifyRelease(3, 40, 200).isVSwipe);     // exactly the threshold
   TEST_ASSERT_TRUE(classifyRelease(-10, -90, 200).isVSwipe);
   TEST_ASSERT_FALSE(classifyRelease(3, 39, 200).isVSwipe);
@@ -722,6 +777,7 @@ int main(int, char **) {
   RUN_TEST(test_note_sequencer_envelope_has_no_click);
   RUN_TEST(test_note_sequencer_rest_and_queue_limit);
   RUN_TEST(test_note_sequencer_clear_cuts_queue);
+  RUN_TEST(test_note_sequencer_idle_only_after_the_note_has_played);
 
   RUN_TEST(test_clock_bcd_round_trip);
   RUN_TEST(test_clock_epoch_round_trip);

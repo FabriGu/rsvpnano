@@ -658,6 +658,7 @@ private:
     bool labForceRender_ = false;
     bool labFooterNoteVisible_ = false;
     bool labAutoOpenChecked_ = false;
+    bool labAutoOpenAwaitingPrompt_ = false;  // deferred behind the boot-time update prompt
     bool labStandbyFaceActive_ = false;
     bool labStandbyFaceDrawn_ = false;
     bool labReaderHookAttached_ = false;
