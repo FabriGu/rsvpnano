@@ -4,7 +4,8 @@
 //   swipe left / right   next / previous card
 //   swipe up / down      options (Shake to keep, Knock to keep, Keep sound)
 //   tap                  jump to that sentence in its book (a return point is
-//                        stored first; "RETURN TO MY PLACE" becomes card 1)
+//                        stored first; "RETURN TO MY PLACE" becomes card 1 and
+//                        never overwrites a place newer than the jump)
 //   hold 0.8 s           "TAP TO DELETE - SWIPE TO CANCEL"
 //   BOOT / PWR           Lab list / main menu (framework defaults)
 //
@@ -24,8 +25,10 @@
 #include "lab/keepsake/KeepsakeFace.h"
 #include "lab/keepsake/KeepsakePrefs.h"
 #include "lab/keepsake/KeepsakeStore.h"
+#include "lab/keepsake/core/Elapsed.h"
 #include "lab/keepsake/core/KeepsakeFormat.h"
 #include "lab/keepsake/core/ReturnPoint.h"
+#include "text/TextNormalizer.h"
 
 namespace lab {
 namespace keepsake {
@@ -61,10 +64,11 @@ constexpr char kMsgReturnGone[] = "BOOK NOT FOUND - RETURN POINT CLEARED";
 constexpr char kMsgReturnChanged[] = "BOOK CHANGED - RETURN POINT CLEARED";
 constexpr char kPromptDelete[] = "TAP TO DELETE - SWIPE TO CANCEL";
 constexpr char kPromptForget[] = "TAP TO FORGET - SWIPE TO CANCEL";
+constexpr char kPromptReturn[] = "YOU READ ON - TAP TO GO BACK ANYWAY";
 
 enum class View : uint8_t { Deck, Options, Confirm };
 enum class CardKind : uint8_t { None, Return, Keep, Imported };
-enum class ConfirmAction : uint8_t { DeleteKeep, ForgetReturn };
+enum class ConfirmAction : uint8_t { DeleteKeep, ForgetReturn, Return };
 enum OptionRow : size_t { OptionShake, OptionKnock, OptionSound, OptionBack, OptionCount };
 
 // --- Return point in preferences ----------------------------------------------
@@ -88,11 +92,14 @@ void loadReturnPoint(Preferences &prefs, ReturnPoint &point) {
     }
   }
   point.destIndex = prefs.isKey(kPrefDestIndex) ? prefs.getUInt(kPrefDestIndex, kNoPosition) : kNoPosition;
+  // Missing: nothing is known about where the jump landed, so returning will
+  // not put any old place back over a newer one.
+  point.jumpIndex = prefs.isKey(kPrefJumpIndex) ? prefs.getUInt(kPrefJumpIndex, kNoPosition) : kNoPosition;
   point.valid = true;
 }
 
 void clearReturnPoint(Preferences &prefs) {
-  for (const char *key : {kPrefOrigPath, kPrefOrigIndex, kPrefDestPath, kPrefDestIndex}) {
+  for (const char *key : {kPrefOrigPath, kPrefOrigIndex, kPrefDestPath, kPrefDestIndex, kPrefJumpIndex}) {
     if (prefs.isKey(key) && !prefs.remove(key)) {
       Serial.printf("[keepsake] could not clear %s\n", key);
     }
@@ -105,7 +112,8 @@ bool saveReturnPoint(Preferences &prefs, const ReturnPoint &point) {
     return true;
   }
   bool ok = prefs.putString(kPrefOrigPath, point.origPath) > 0 &&
-            prefs.putUInt(kPrefOrigIndex, point.origIndex) > 0;
+            prefs.putUInt(kPrefOrigIndex, point.origIndex) > 0 &&
+            prefs.putUInt(kPrefJumpIndex, point.jumpIndex) > 0;
   if (point.destPath[0] != '\0') {
     ok = ok && prefs.putString(kPrefDestPath, point.destPath) > 0 &&
          prefs.putUInt(kPrefDestIndex, point.destIndex) > 0;
@@ -122,7 +130,8 @@ bool saveReturnPoint(Preferences &prefs, const ReturnPoint &point) {
   return ok;
 }
 
-// "/books/books/Some Book.rsvp" -> "Some Book"
+// "/books/books/Some Book.rsvp" -> "Some Book", in the encoding the fonts draw
+// (a file name is UTF-8; the library list converts it the same way).
 String bookNameFromPath(const char *path) {
   String name(path);
   const int slash = name.lastIndexOf('/');
@@ -133,7 +142,7 @@ String bookNameFromPath(const char *path) {
   if (dot > 0) {
     name = name.substring(0, dot);
   }
-  return name;
+  return RsvpText::normalizeDisplayText(name);
 }
 
 // --- The deck -------------------------------------------------------------------
@@ -155,6 +164,12 @@ class KeepsakeDeck final : public Mode {
     message_ = "";
     card_ = 0;
     reload(host);
+    // A keep that failed to save while the reader was closing had no screen to
+    // say so on. This is the first one that can.
+    const char *unreported = KeepsakeStore::instance().takeUnreported();
+    if (unreported != nullptr) {
+      showMessage(host, unreported);
+    }
   }
 
   void exit(Host &) override {
@@ -170,13 +185,16 @@ class KeepsakeDeck final : public Mode {
     if (leaving_) {
       return;
     }
-    if (!message_.isEmpty() && nowMs - messageSinceMs_ >= kCardMessageMs) {
+    // elapsed(), not a plain subtraction: both stamps are taken with millis()
+    // during a touch, which is later than this loop's nowMs. Subtracting would
+    // wrap and wipe a message in the same loop that raised it.
+    if (!message_.isEmpty() && elapsed(nowMs, messageSinceMs_, kCardMessageMs)) {
       message_ = "";
       if (view_ != View::Options) {
         render(host, true);
       }
     }
-    if (view_ == View::Confirm && nowMs - confirmSinceMs_ >= kConfirmTimeoutMs) {
+    if (view_ == View::Confirm && elapsed(nowMs, confirmSinceMs_, kConfirmTimeoutMs)) {
       view_ = View::Deck;  // an unanswered delete prompt must not wait for a stray tap
       render(host, true);
     }
@@ -279,9 +297,16 @@ class KeepsakeDeck final : public Mode {
     sensorOk_ = MotionSensor::instance().available();
     captureOn_ = host.prefs().getBool(kPrefCapture, true);
     hasReturn_ = false;
+    returnIndex_ = 0;
     if (buffers_ != nullptr) {
-      loadReturnPoint(host.prefs(), buffers_->point);
-      hasReturn_ = buffers_->point.valid;
+      ReturnPoint &point = buffers_->point;
+      loadReturnPoint(host.prefs(), point);
+      hasReturn_ = point.valid;
+      if (hasReturn_) {
+        // The word the card names is the one a tap would open.
+        const ReturnPlan plan = currentReturnPlan(host);
+        returnIndex_ = plan.count > 0 ? plan.steps[plan.count - 1].index : point.origIndex;
+      }
     }
     const size_t count = cardCount();
     if (card_ >= count) {
@@ -344,6 +369,14 @@ class KeepsakeDeck final : public Mode {
 
   void runConfirmed(Host &host) {
     view_ = View::Deck;
+    if (confirmAction_ == ConfirmAction::Return) {
+      if (kind() == CardKind::Return) {
+        returnToPlace(host);
+      } else {
+        render(host, true);
+      }
+      return;
+    }
     if (confirmAction_ == ConfirmAction::ForgetReturn) {
       clearReturnPoint(host.prefs());
       refresh(host);
@@ -372,6 +405,16 @@ class KeepsakeDeck final : public Mode {
   void onTap(Host &host) {
     switch (kind()) {
       case CardKind::Return:
+        if (buffers_ != nullptr &&
+            returnNeedsConfirm(buffers_->point, host.savedPositionFor(returnDestPath(buffers_->point)))) {
+          // Same book, and the reader has read on from where the jump landed:
+          // going back gives up the newer place, so one more tap is asked for.
+          confirmAction_ = ConfirmAction::Return;
+          view_ = View::Confirm;
+          confirmSinceMs_ = millis();
+          render(host, true);
+          return;
+        }
         returnToPlace(host);
         return;
       case CardKind::Keep:
@@ -415,56 +458,64 @@ class KeepsakeDeck final : public Mode {
     const bool haveCurrent = host.currentPosition(currentPath, currentIndex) &&
                              currentPath.length() < sizeof(buffers_->point.origPath);
     const ReturnPoint &stored = buffers_->point;
-    const JumpPlan plan = planJump(stored, haveCurrent, record.bookPath);
+    // Every saved place is read before anything moves.
+    JumpInput jump;
+    jump.haveCurrent = haveCurrent;
+    jump.currentPath = currentPath.c_str();
+    jump.currentIndex = currentIndex;
+    jump.destPath = record.bookPath;
+    jump.jumpIndex = record.wordIndex;
+    jump.destSaved = host.savedPositionFor(record.bookPath);
+    jump.oldDestSaved = stored.valid ? host.savedPositionFor(returnDestPath(stored)) : kNoPosition;
+    ReturnPoint &updated = buffers_->updated;
+    const JumpPlan plan = planJump(stored, jump, updated);
 
     bool restoredOldDestination = false;
     if (plan.restoreOldDestination) {
-      // A second jump into a third book: the previous jump's book gets its old
-      // place back now, because only one destination is remembered.
-      const uint32_t index = stored.destIndex == kNoPosition ? 0 : stored.destIndex;
-      if (host.openBookAt(stored.destPath, index, "", true) == OpenResult::Ok) {
+      // Only one destination is remembered, so the previous jump's book gets
+      // its old place back now (planJump: only if it is still where that jump
+      // left it).
+      const char *oldDest = returnDestPath(stored);
+      if (host.openBookAt(oldDest, returnDestIndex(stored), "", true) == OpenResult::Ok) {
         restoredOldDestination = true;
       } else {
-        Serial.printf("[keepsake] could not put back the place in %s\n", stored.destPath);
+        Serial.printf("[keepsake] could not put back the place in %s\n", oldDest);
       }
     }
 
-    ReturnPoint &updated = buffers_->updated;
-    updated = stored;
-    if (plan.storeOrigin) {
-      strlcpy(updated.origPath, currentPath.c_str(), sizeof(updated.origPath));
-      updated.origIndex = currentIndex;
-      updated.valid = true;
-    }
-    if (plan.storeDestination) {
-      strlcpy(updated.destPath, record.bookPath, sizeof(updated.destPath));
-      updated.destIndex = host.savedPositionFor(record.bookPath);
-    }
-    const bool pointChanged = plan.storeOrigin || plan.storeDestination;
-    if (pointChanged && !saveReturnPoint(host.prefs(), updated)) {
-      saveReturnPoint(host.prefs(), stored);  // best effort: back to what it was
-      showMessage(host, kMsgPointNotSaved);
-      return;
-    }
-
-    const OpenResult result = host.openBookAt(record.bookPath, record.wordIndex, firstWord, false);
-    if (result == OpenResult::Ok) {
-      buffers_->point = updated;
-      leaving_ = true;  // the App closes the deck on its next loop
-      return;
+    OpenResult result = OpenResult::Ok;
+    const bool pointSaved = !plan.pointChanged || saveReturnPoint(host.prefs(), updated);
+    if (pointSaved) {
+      result = host.openBookAt(record.bookPath, record.wordIndex, firstWord, false);
+      if (result == OpenResult::Ok) {
+        buffers_->point = updated;
+        leaving_ = true;  // the App closes the deck on its next loop
+        return;
+      }
     }
 
     // Nothing moved: the stored return point goes back to what it was, and if
-    // restoring the old destination swapped the open book, so does that.
-    if (pointChanged) {
-      saveReturnPoint(host.prefs(), stored);
+    // restoring the old destination moved the open book, so does that.
+    if (plan.pointChanged) {
+      saveReturnPoint(host.prefs(), stored);  // best effort
     }
     if (restoredOldDestination && haveCurrent &&
         host.openBookAt(currentPath, currentIndex, "", true) != OpenResult::Ok) {
       Serial.printf("[keepsake] could not reopen %s\n", currentPath.c_str());
     }
     refresh(host);
-    showMessage(host, result == OpenResult::BookNotFound ? kMsgBookNotFound : kMsgBookChanged);
+    if (!pointSaved) {
+      showMessage(host, kMsgPointNotSaved);
+    } else {
+      showMessage(host, result == OpenResult::BookNotFound ? kMsgBookNotFound : kMsgBookChanged);
+    }
+  }
+
+  // What a tap on the return card would do right now, from where each book is.
+  ReturnPlan currentReturnPlan(Host &host) {
+    const ReturnPoint &point = buffers_->point;
+    return planReturn(point, host.savedPositionFor(point.origPath),
+                      host.savedPositionFor(returnDestPath(point)));
   }
 
   void returnToPlace(Host &host) {
@@ -476,7 +527,9 @@ class KeepsakeDeck final : public Mode {
       showMessage(host, kMsgNoCard);  // the point is kept for when the card is back
       return;
     }
-    const ReturnPlan plan = planReturn(buffers_->point);
+    // planReturn leaves a book alone when the reader has read on in it since
+    // the jump: an old place is never put back over a newer one.
+    const ReturnPlan plan = currentReturnPlan(host);
     OpenResult result = OpenResult::BookNotFound;
     for (size_t i = 0; i < plan.count; ++i) {
       const ReturnStep &step = plan.steps[i];
@@ -676,7 +729,7 @@ class KeepsakeDeck final : public Mode {
         drawCentered(display, "TAP TO GO BACK TO WHERE YOU WERE READING", kSubtitleY, dim, kTinyScale);
         drawCentered(display, "HOLD TO FORGET IT", kHintY, dim, kTinyScale);
         left = bookNameFromPath(buffers_->point.origPath) + " - WORD " +
-               String(static_cast<unsigned long>(buffers_->point.origIndex));
+               String(static_cast<unsigned long>(returnIndex_));
         break;
       case CardKind::Keep:
       case CardKind::Imported:
@@ -698,9 +751,13 @@ class KeepsakeDeck final : public Mode {
     // Footer: a prompt or message takes the whole row; otherwise where the
     // quote is from on the left and the card number on the right.
     if (view_ == View::Confirm) {
-      drawCentered(display,
-                   confirmAction_ == ConfirmAction::DeleteKeep ? kPromptDelete : kPromptForget, kFooterY,
-                   focus, kTinyScale);
+      const char *prompt = kPromptDelete;
+      if (confirmAction_ == ConfirmAction::ForgetReturn) {
+        prompt = kPromptForget;
+      } else if (confirmAction_ == ConfirmAction::Return) {
+        prompt = kPromptReturn;
+      }
+      drawCentered(display, prompt, kFooterY, focus, kTinyScale);
     } else if (!message_.isEmpty()) {
       drawCentered(display, message_.c_str(), kFooterY, focus, kTinyScale);
     } else if (count > 0) {
@@ -731,6 +788,7 @@ class KeepsakeDeck final : public Mode {
   StoreStatus status_ = StoreStatus::Ok;
   size_t card_ = 0;
   size_t unsavedRow_ = OptionCount;
+  uint32_t returnIndex_ = 0;  // the word the return card would open
   uint32_t messageSinceMs_ = 0;
   uint32_t confirmSinceMs_ = 0;
   bool hasReturn_ = false;

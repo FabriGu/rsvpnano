@@ -1,5 +1,7 @@
 #include "lab/keepsake/KeepsakeCapture.h"
 
+#include <cstring>
+
 #include "lab/hal/MotionSensor.h"
 #include "lab/hal/WallClock.h"
 #include "lab/keepsake/KeepsakeAlloc.h"
@@ -14,6 +16,9 @@ namespace {
 constexpr char kNoteKeptShake[] = "KEPT - SHAKE AGAIN FOR PREVIOUS";
 constexpr char kNoteKeptKnock[] = "KEPT - KNOCK AGAIN FOR PREVIOUS";
 constexpr char kNoteKeptPrevious[] = "KEPT THE SENTENCE BEFORE";
+// Paused, nothing replays: the note names the sentence by its first words.
+constexpr char kNoteKeptPausedPrefix[] = "KEPT: ";
+constexpr char kNoteSwappedPausedPrefix[] = "KEPT INSTEAD: ";
 constexpr char kNoteDemoText[] = "NOT SAVED - DEMO TEXT";
 constexpr char kNoteNoCard[] = "NO SD CARD";
 constexpr char kNoteAlreadyKept[] = "ALREADY KEPT";
@@ -23,6 +28,11 @@ constexpr char kNoteEmpty[] = "NOTHING TO KEEP HERE";
 constexpr char kNoteNoMemory[] = "KEEP FAILED - OUT OF MEMORY";
 constexpr char kNoteSaveFailed[] = "KEEP NOT SAVED - SD CARD ERROR";
 constexpr char kNoteExportFailed[] = "KEPT - MARKDOWN FILE NOT WRITTEN";
+// A keep written while the reader was closing, when nothing could be shown.
+// Said on the next visit to the reader, or by the deck if that opens first.
+constexpr char kNoteLostNoCard[] = "LAST KEEP NOT SAVED - NO SD CARD";
+constexpr char kNoteLostSaveFailed[] = "LAST KEEP NOT SAVED - SD CARD ERROR";
+constexpr char kNoteLostExportFailed[] = "LAST KEEP: MARKDOWN FILE NOT WRITTEN";
 constexpr char kNoteNoSensor[] = "NO MOTION SENSOR - SHAKE TO KEEP OFF";
 constexpr char kNoteSensorSilent[] = "MOTION SENSOR STOPPED - SHAKE TO KEEP OFF";
 constexpr char kEllipsisWord[] = "...";
@@ -42,21 +52,29 @@ void KeepsakeCapture::attach(ReaderHookHost &host, uint32_t nowMs) {
   knockOn_ = prefs.getBool(kPrefKnock, true);
   soundOn_ = prefs.getBool(kPrefSound, true);
 
-  shake_.reset();
-  knock_.reset();
+  gestures_.reset();
   history_.clear();
   wordCount_ = host.wordCount();
   lastSampleMs_ = nowMs;
   silentWarned_ = false;
+  hasPlayed_ = false;
 
-  if (!captureOn_) {
-    return;
+  bool noteShown = false;
+  if (captureOn_) {
+    MotionSensor &sensor = MotionSensor::instance();
+    if (!sensor.available() && !sensor.begin() && !missingSensorWarned_) {
+      missingSensorWarned_ = true;
+      Serial.println("[keepsake] no motion sensor: shake and knock capture are off");
+      host.showFooterNote(kNoteNoSensor, kErrorNoteMs);
+      noteShown = true;
+    }
   }
-  MotionSensor &sensor = MotionSensor::instance();
-  if (!sensor.available() && !sensor.begin() && !missingSensorWarned_) {
-    missingSensorWarned_ = true;
-    Serial.println("[keepsake] no motion sensor: shake and knock capture are off");
-    host.showFooterNote(kNoteNoSensor, kErrorNoteMs);
+  if (!noteShown) {
+    // The last keep failed to save while the reader was closing: say so now.
+    const char *unreported = KeepsakeStore::instance().takeUnreported();
+    if (unreported != nullptr) {
+      host.showFooterNote(unreported, kErrorNoteMs);
+    }
   }
 }
 
@@ -71,12 +89,17 @@ void KeepsakeCapture::update(ReaderHookHost &host, uint32_t nowMs) {
   if (count != wordCount_) {
     wordCount_ = count;
     history_.clear();
+    hasPlayed_ = false;
   }
   if (count > 0) {
     history_.record(nowMs, host.currentIndex());
   }
+  if (host.isPlaying()) {
+    hasPlayed_ = true;
+    lastPlayingMs_ = nowMs;
+  }
 
-  if (pendingActive_ && nowMs - pendingSinceMs_ >= kSwapWindowMs) {
+  if (pendingActive_ && swapWindowClosed(nowMs, pendingSinceMs_, gestures_.inProgress(nowMs))) {
     flushPending(host, true);
   }
 
@@ -104,38 +127,35 @@ void KeepsakeCapture::update(ReaderHookHost &host, uint32_t nowMs) {
     Serial.println("[keepsake] motion sensor is answering again");
   }
 
-  // Both detectors see every sample so their filters stay current even while
+  // The detectors see every sample, so their filters stay current even while
   // capture is not armed.
-  const bool shook = shake_.feed(sample.ax, sample.ay, sample.az, sample.tMs);
-  const bool knocked = knock_.feed(sample.ax, sample.ay, sample.az, sample.tMs);
-  const bool wasRested = rest_.rested();
-  rest_.onSample(shake_.lastHighPassG(), sample.tMs);
-  if (!shook && !(knocked && knockOn_)) {
+  const KeepGesture gesture =
+      gestures_.feed(sample.ax, sample.ay, sample.az, sample.tMs, knockOn_);
+  if (gesture == KeepGesture::None) {
+    if (gestures_.suppressed()) {
+      Serial.println("[keepsake] gesture ignored: the bar has not come to rest since the last keep");
+    }
     return;
   }
-  if (!wasRested) {
-    // The hand never stopped since the last keep: the same shake, not a new one.
-    Serial.println("[keepsake] gesture ignored: the bar has not come to rest since the last keep");
-    return;
-  }
+  const bool shook = gesture == KeepGesture::Shake;
   if (!KeepGuard::armed(captureOn_, host.isPlaying(), host.msSinceLastInput())) {
     Serial.printf("[keepsake] %s ignored: paused and untouched for %lu s\n", shook ? "shake" : "knock",
                   static_cast<unsigned long>(host.msSinceLastInput() / 1000));
     return;
   }
   if (shook) {
-    onGesture(host, nowMs, shake_.onsetMs(), false);
+    onGesture(host, nowMs, gestures_.onsetMs(), false);
     return;
   }
 
   // A finger tapping the glass or a button press is also a knock. Only a pair
   // with no input around it counts.
-  const uint32_t patternMs = sample.tMs - knock_.onsetMs();
+  const uint32_t patternMs = sample.tMs - gestures_.onsetMs();
   if (host.msSinceLastInput() < patternMs + kKnockInputGuardMs) {
     Serial.println("[keepsake] knock ignored: a touch or button press came with it");
     return;
   }
-  onGesture(host, nowMs, knock_.onsetMs(), true);
+  onGesture(host, nowMs, gestures_.onsetMs(), true);
 }
 
 void KeepsakeCapture::onGesture(ReaderHookHost &host, uint32_t nowMs, uint32_t onsetMs, bool knock) {
@@ -159,16 +179,20 @@ void KeepsakeCapture::onGesture(ReaderHookHost &host, uint32_t nowMs, uint32_t o
   if (pendingActive_) {
     // Inside the swap window (the pending keep is written when it closes).
     if (!pendingSwapped_) {
-      swapToPrevious(host, nowMs);
+      swapToPrevious(host);
     }
     return;
   }
 
+  // Lifting the thumb and then shaking stops the reader before the shake is
+  // seen. That is still a reaction to what was playing (SentencePicker.h).
   PickRequest request;
-  request.playing = host.isPlaying();
-  request.onsetMs = onsetMs;
   request.currentIndex = host.currentIndex();
   request.wordCount = count;
+  const bool parked = request.currentIndex < count && host.wordEndsSentence(request.currentIndex);
+  request.onsetMs = onsetMs;
+  request.playing =
+      gestureFollowsPlayback(host.isPlaying(), hasPlayed_, lastPlayingMs_, parked, request.onsetMs);
   const KeepSpan span = pickSentence(request, history_, endsSentence, &host);
   if (!span.valid) {
     host.showFooterNote(kNoteEmpty, kNoteMs);
@@ -195,19 +219,19 @@ void KeepsakeCapture::onGesture(ReaderHookHost &host, uint32_t nowMs, uint32_t o
   guard_.record(bookId, static_cast<uint32_t>(span.start), nowMs);
   pendingActive_ = true;
   pendingSwapped_ = false;
-  pendingByKnock_ = knock;
-  pendingSinceMs_ = nowMs;
   pendingBookId_ = bookId;
   pendingSpan_ = span;
   Serial.printf("[keepsake] %s: words %lu-%lu%s\n", knock ? "knock" : "shake",
                 static_cast<unsigned long>(span.start), static_cast<unsigned long>(span.end),
                 span.usedPrevious ? " (previous sentence: new-sentence rule)" : "");
-  confirm(host, span, knock ? kNoteKeptKnock : kNoteKeptShake);
+  confirm(host, span, knock ? kNoteKeptKnock : kNoteKeptShake, kNoteKeptPausedPrefix);
+  // The window to correct the keep opens now, when the replay starts, not when
+  // the shake was recognised: the beep and the redraw came first.
+  pendingSinceMs_ = millis();
 }
 
 // The second gesture: the reader meant the sentence before the one replayed.
-void KeepsakeCapture::swapToPrevious(ReaderHookHost &host, uint32_t nowMs) {
-  (void)nowMs;
+void KeepsakeCapture::swapToPrevious(ReaderHookHost &host) {
   const KeepSpan previous = sentenceBefore(pendingSpan_.start, host.wordCount(), endsSentence, &host);
   if (!previous.valid) {
     host.showFooterNote(kNoteNoEarlier, kNoteMs);
@@ -223,7 +247,7 @@ void KeepsakeCapture::swapToPrevious(ReaderHookHost &host, uint32_t nowMs) {
       host.seekAndReplay(previous.start);
     }
     host.showFooterNote(kNoteAlreadyKept, kNoteMs);
-    rest_.onKeep(millis());
+    gestures_.onKeep(millis());
     return;
   }
 
@@ -237,20 +261,26 @@ void KeepsakeCapture::swapToPrevious(ReaderHookHost &host, uint32_t nowMs) {
   pendingSpan_ = previous;
   Serial.printf("[keepsake] swapped to the previous sentence: words %lu-%lu\n",
                 static_cast<unsigned long>(previous.start), static_cast<unsigned long>(previous.end));
-  confirm(host, previous, kNoteKeptPrevious);
+  confirm(host, previous, kNoteKeptPrevious, kNoteSwappedPausedPrefix);
 }
 
 // Beep, replay, footer note: in that order. The beep blocks for about 120 ms,
-// so it comes before the replay restarts word timing.
-void KeepsakeCapture::confirm(ReaderHookHost &host, const KeepSpan &span, const char *note) {
+// so it comes before the replay restarts word timing. Paused, nothing moves
+// and nothing replays, so the note itself says which sentence was taken.
+void KeepsakeCapture::confirm(ReaderHookHost &host, const KeepSpan &span, const char *playingNote,
+                              const char *pausedPrefix) {
   if (soundOn_) {
     host.beep();  // the host logs a missing speaker; the note and replay still confirm
   }
   if (host.isPlaying()) {
     host.seekAndReplay(span.start);
+    host.showFooterNote(playingNote, kNoteMs);
+  } else {
+    char note[kKeptNoteMaxChars + 1];
+    keptNote(pausedPrefix, pending_->text, kKeptNoteMaxChars, note, sizeof(note));
+    host.showFooterNote(note, kPausedNoteMs);
   }
-  host.showFooterNote(note, kNoteMs);
-  rest_.onKeep(millis());  // after the beep and the redraws, which sample nothing
+  gestures_.onKeep(millis());  // after the beep and the redraws, which sample nothing
 }
 
 bool KeepsakeCapture::buildPending(ReaderHookHost &host, const KeepSpan &span) {
@@ -280,9 +310,19 @@ bool KeepsakeCapture::buildPending(ReaderHookHost &host, const KeepSpan &span) {
 
   KeepRecord &record = *pending_;
   record.epoch = clock::epochUtc();  // 0 when the clock is not set: no date is shown
-  sanitizeField(host.bookPath().c_str(), record.bookPath, sizeof(record.bookPath));
+  // The path is how a jump finds the book again: byte for byte, or not at all.
+  const String path = host.bookPath();
+  if (copyPath(path.c_str(), record.bookPath, sizeof(record.bookPath)) == 0 && !path.isEmpty()) {
+    Serial.printf("[keepsake] book path cannot be stored (%u bytes); this keep will have no book to open\n",
+                  static_cast<unsigned>(path.length()));
+  }
   sanitizeField(host.bookTitle().c_str(), record.title, sizeof(record.title));
   sanitizeField(host.chapterLabel().c_str(), record.chapter, sizeof(record.chapter));
+  if (std::strcmp(record.chapter, record.title) == 0) {
+    // A book with no chapter markers reports its title as the chapter. Saying
+    // it twice only crowds the card footer and the Markdown line.
+    record.chapter[0] = '\0';
+  }
   record.wordIndex = static_cast<uint32_t>(first);
   record.percent = static_cast<uint8_t>((static_cast<uint64_t>(first) * 100u) / count);
   record.imported = false;
@@ -319,7 +359,16 @@ void KeepsakeCapture::flushPending(ReaderHookHost &host, bool readerOpen) {
     guard_.forgetLast();
   }
   if (!readerOpen) {
-    return;  // the reader is closing: nothing may be drawn on it now
+    // The reader is closing: nothing may be drawn on it now. The reader was
+    // told KEPT, so a failure is held for the next screen that can say it.
+    if (status == StoreStatus::NoCard) {
+      store.noteUnreported(kNoteLostNoCard);
+    } else if (status != StoreStatus::Ok) {
+      store.noteUnreported(kNoteLostSaveFailed);
+    } else if (store.exportFailed()) {
+      store.noteUnreported(kNoteLostExportFailed);
+    }
+    return;
   }
 
   // The write stalled the loop for a moment. Restart the current word's time
@@ -341,9 +390,8 @@ void KeepsakeCapture::onReaderLeave(ReaderHookHost &host) {
   flushPending(host, false);
   attached_ = false;
   history_.clear();
-  shake_.reset();
-  knock_.reset();
-  rest_.reset();
+  gestures_.reset();
+  hasPlayed_ = false;
 }
 
 }  // namespace lab::keepsake

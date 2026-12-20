@@ -6,6 +6,7 @@
 #include "lab/hal/WallClock.h"
 #include "lab/keepsake/KeepsakeAlloc.h"
 #include "storage/fs/StorageFiles.h"
+#include "text/TextNormalizer.h"
 
 namespace lab::keepsake {
 
@@ -13,7 +14,7 @@ namespace lab::keepsake {
 // parsed keep. In PSRAM (see KeepsakeAlloc.h).
 struct KeepsakeStore::Work {
   char line[kMaxLineBytes];
-  char encoded[kMaxLineBytes];
+  char encoded[kMaxMarkdownBytes];  // an index line or a UTF-8 Markdown block, whichever is larger
   char chunk[512];
   KeepRecord record;
 };
@@ -28,7 +29,19 @@ constexpr char kQuotesPath[] = "/keepsakes/quotes.txt";
 constexpr uint32_t kNoOffset = 0xFFFFFFFFu;
 constexpr size_t kTsvTabCount = 6;  // seven fields
 
+static_assert(kMaxMarkdownBytes >= kMaxLineBytes, "Work::encoded must hold an index line too");
+
 fs::FS &card() { return Board::Storage::filesystem(); }
+
+// quotes.txt is written on a computer, so it is UTF-8, with curly quotes and
+// long dashes if it was pasted from the web. The deck and the standby face
+// draw with the reader's fonts, one glyph per byte: the line is converted the
+// way book text is, before it is parsed. (A byte-order mark is dropped by the
+// conversion; " -- " is plain ASCII and survives it.)
+bool parseImportedLine(const char *line, KeepRecord &out) {
+  const String shown = RsvpText::normalizeDisplayText(String(line));
+  return parseQuoteLine(shown.c_str(), shown.length(), out);
+}
 
 bool writeAll(File &file, const char *data, size_t length) {
   return length > 0 && file.write(reinterpret_cast<const uint8_t *>(data), length) == length;
@@ -99,7 +112,7 @@ struct ReadOne {
 
 bool parseFirstLine(void *ctx, uint32_t, const char *line, size_t length) {
   ReadOne *one = static_cast<ReadOne *>(ctx);
-  one->ok = one->imported ? parseQuoteLine(line, length, *one->out)
+  one->ok = one->imported ? parseImportedLine(line, *one->out)
                           : parseTsvLine(line, length, *one->out);
   return false;
 }
@@ -175,7 +188,7 @@ bool regenerateLine(void *ctx, uint32_t, const char *line, size_t length) {
 bool eachLine(void *ctx, uint32_t, const char *line, size_t length) {
   Each *each = static_cast<Each *>(ctx);
   KeepRecord &record = each->work->record;
-  const bool parsed = each->imported ? parseQuoteLine(line, length, record)
+  const bool parsed = each->imported ? parseImportedLine(line, record)
                                      : parseTsvLine(line, length, record);
   if (!parsed) {
     return true;
@@ -227,8 +240,11 @@ void KeepsakeStore::recoverIndex() {
   }
 }
 
+// `lastLineNeedsNoNewline`: true for quotes.txt, which a person saves from an
+// editor, often without a final newline. False for index.tsv, where a line
+// without its newline is a keep that power loss cut short.
 bool KeepsakeStore::scanFile(const char *path, uint32_t startOffset, LineReader::LineFn fn,
-                             void *ctx, uint32_t *danglingBytes) {
+                             void *ctx, uint32_t *danglingBytes, bool lastLineNeedsNoNewline) {
   File file = card().open(path, FILE_READ);
   if (!file || file.isDirectory()) {
     Serial.printf("[keepsake] cannot open %s\n", path);
@@ -244,16 +260,21 @@ bool KeepsakeStore::scanFile(const char *path, uint32_t startOffset, LineReader:
   }
 
   LineReader reader(work_->line, sizeof(work_->line));
+  bool stopped = false;
   for (;;) {
     const size_t got = file.read(reinterpret_cast<uint8_t *>(work_->chunk), sizeof(work_->chunk));
     if (got == 0 || got > sizeof(work_->chunk)) {
       break;  // end of file (a read error also ends here: the lines so far stand)
     }
     if (!reader.feed(work_->chunk, got, fn, ctx)) {
-      break;  // the callback has what it wanted
+      stopped = true;  // the callback has what it wanted
+      break;
     }
   }
   file.close();
+  if (!stopped && lastLineNeedsNoNewline) {
+    reader.flush(fn, ctx);
+  }
 
   if (danglingBytes != nullptr) {
     *danglingBytes = reader.danglingBytes();
@@ -279,7 +300,7 @@ StoreStatus KeepsakeStore::load(bool storageReady) {
     keepOffsets_.reserve(64);
     OffsetScan scan{&keepOffsets_, kMaxKeepsakes, true, 0};
     uint32_t dangling = 0;
-    if (!scanFile(kIndexPath, 0, collectOffset, &scan, &dangling)) {
+    if (!scanFile(kIndexPath, 0, collectOffset, &scan, &dangling, false)) {
       unload();
       return StoreStatus::IoError;
     }
@@ -295,7 +316,7 @@ StoreStatus KeepsakeStore::load(bool storageReady) {
 
   if (StorageFiles::fileExists(kQuotesPath)) {
     OffsetScan scan{&importOffsets_, kMaxImportedQuotes, false, 0};
-    if (!scanFile(kQuotesPath, 0, collectOffset, &scan, nullptr)) {
+    if (!scanFile(kQuotesPath, 0, collectOffset, &scan, nullptr, true)) {
       // The keeps are still good; say so and carry on without the imports.
       Serial.println("[keepsake] quotes.txt could not be read; imported quotes are off");
       importOffsets_.clear();
@@ -319,7 +340,7 @@ bool KeepsakeStore::read(size_t cardIndex, KeepRecord &out) {
   const uint32_t offset = imported ? importOffsets_[cardIndex - keepOffsets_.size()]
                                    : keepOffsets_[keepOffsets_.size() - 1 - cardIndex];
   ReadOne one{&out, imported, false};
-  if (!scanFile(imported ? kQuotesPath : kIndexPath, offset, parseFirstLine, &one, nullptr)) {
+  if (!scanFile(imported ? kQuotesPath : kIndexPath, offset, parseFirstLine, &one, nullptr, imported)) {
     return false;
   }
   if (!one.ok) {
@@ -363,7 +384,7 @@ bool KeepsakeStore::rewriteIndexWithout(uint32_t skipOffset) {
     return false;
   }
   CopyLines copy{&temp, skipOffset, true};
-  const bool scanned = scanFile(kIndexPath, 0, copyLine, &copy, nullptr);
+  const bool scanned = scanFile(kIndexPath, 0, copyLine, &copy, nullptr, false);
   temp.close();
   if (!scanned || !copy.ok) {
     Serial.println("[keepsake] writing index.tmp failed; the index is unchanged");
@@ -416,7 +437,8 @@ bool KeepsakeStore::appendMarkdown(const KeepRecord &record) {
 bool KeepsakeStore::regenerateMarkdown(const char *stem) {
   Regenerate job{work_, stem, markdownPath(stem), File(), false, true, 0};
   const bool scanned =
-      !StorageFiles::fileExists(kIndexPath) || scanFile(kIndexPath, 0, regenerateLine, &job, nullptr);
+      !StorageFiles::fileExists(kIndexPath) ||
+      scanFile(kIndexPath, 0, regenerateLine, &job, nullptr, false);
   if (job.file) {
     job.file.close();
   }
@@ -518,14 +540,16 @@ StoreStatus KeepsakeStore::forEach(bool storageReady, RecordFn fn, void *ctx) {
   recoverIndex();
 
   Each each{work_, fn, ctx, false, false, 0};
-  if (StorageFiles::fileExists(kIndexPath) && !scanFile(kIndexPath, 0, eachLine, &each, nullptr)) {
+  if (StorageFiles::fileExists(kIndexPath) &&
+      !scanFile(kIndexPath, 0, eachLine, &each, nullptr, false)) {
     return StoreStatus::IoError;
   }
   if (each.stopped) {
     return StoreStatus::Ok;
   }
   each.imported = true;
-  if (StorageFiles::fileExists(kQuotesPath) && !scanFile(kQuotesPath, 0, eachLine, &each, nullptr)) {
+  if (StorageFiles::fileExists(kQuotesPath) &&
+      !scanFile(kQuotesPath, 0, eachLine, &each, nullptr, true)) {
     Serial.println("[keepsake] quotes.txt could not be read; imported quotes are off");
   }
   return StoreStatus::Ok;

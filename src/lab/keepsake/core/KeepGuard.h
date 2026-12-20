@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "lab/keepsake/core/Elapsed.h"
 #include "lab/keepsake/core/KeepsakeTuning.h"
 
 namespace lab::keepsake {
@@ -65,11 +66,10 @@ class KeepGuard {
   uint32_t lockoutStartMs_ = 0;
 };
 
-// One long shake must be one keep. The shake detector re-arms after its
-// refractory time while the hand may still be going, and a second detection
-// would be read as "swap to the previous sentence". After a keep, further
-// gestures are ignored until the bar has been at rest (under kRestLevelG) for
-// kRestMs.
+// One long shake must be one keep: a second detection while the hand is still
+// going would be read as "swap to the previous sentence". After a keep,
+// further gestures are ignored until the bar has been at rest (under
+// kRestLevelG) for kRestMs.
 class RestGate {
  public:
   void reset() { rested_ = true; }
@@ -82,7 +82,7 @@ class RestGate {
   void onSample(float highPassG, uint32_t tMs) {
     if (highPassG >= kRestLevelG) {
       lastStrongMs_ = tMs;
-    } else if (!rested_ && tMs - lastStrongMs_ >= kRestMs) {
+    } else if (!rested_ && elapsed(tMs, lastStrongMs_, kRestMs)) {
       rested_ = true;
     }
   }

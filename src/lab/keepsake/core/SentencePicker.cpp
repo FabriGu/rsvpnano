@@ -143,6 +143,24 @@ KeepSpan sentenceBefore(size_t start, size_t wordCount, EndsSentenceFn endsSente
   return sentenceAround(start - 1, wordCount, endsSentence, ctx);
 }
 
+bool gestureFollowsPlayback(bool playingNow, bool hasPlayed, uint32_t lastPlayingMs,
+                            bool parkedAtSentenceEnd, uint32_t &onsetMs) {
+  if (playingNow) {
+    return true;
+  }
+  if (!hasPlayed || parkedAtSentenceEnd) {
+    return false;
+  }
+  const int32_t stoppedBeforeOnsetMs = static_cast<int32_t>(onsetMs - lastPlayingMs);
+  if (stoppedBeforeOnsetMs >= static_cast<int32_t>(kPauseToGestureMs)) {
+    return false;
+  }
+  if (stoppedBeforeOnsetMs > 0) {
+    onsetMs = lastPlayingMs;
+  }
+  return true;
+}
+
 KeepSpan pickSentence(const PickRequest &request, const WordHistory &history,
                       EndsSentenceFn endsSentence, void *ctx) {
   if (request.wordCount == 0) {

@@ -9,6 +9,8 @@
 #include "lab/core/ClockMath.h"
 #include "lab/core/ShakeDetector.h"
 #include "lab/keepsake/core/CardLayout.h"
+#include "lab/keepsake/core/Elapsed.h"
+#include "lab/keepsake/core/KeepGestures.h"
 #include "lab/keepsake/core/KeepGuard.h"
 #include "lab/keepsake/core/KeepsakeFormat.h"
 #include "lab/keepsake/core/KeepsakeTuning.h"
@@ -16,6 +18,8 @@
 #include "lab/keepsake/core/ReturnPoint.h"
 #include "lab/keepsake/core/SentencePicker.h"
 #include "lab/keepsake/core/ShuffleBag.h"
+#include "lab/keepsake/core/StorageText.h"
+#include "text/LatinText.h"  // the reader's own table, to check ours against
 
 // Host self-check for the Keepsakes core (see the pick spec and
 // docs/lab/keepsake.md). Everything here runs the shipped constants from
@@ -95,6 +99,78 @@ struct KnockRig {
     knock(amplitudeG);
     still(first + gapMs - t);
     knock(amplitudeG);
+  }
+  // A knock as the accelerometer's low-pass delivers it: the rise takes two
+  // samples (0.30 g, then 0.90 g), and the ring-down dips under the quiet
+  // level (0.05 g) and comes back (0.20 g) before it dies.
+  void smearedKnock(float scale = 1.0f) {
+    const float shape[] = {0.30f, 0.90f, -0.45f, 0.05f, -0.20f, 0.04f};
+    for (float z : shape) {
+      feed(0.0f, 0.0f, 1.0f + z * scale);
+    }
+  }
+  void smearedDoubleKnock(uint32_t gapMs, float scale = 1.0f) {
+    const uint32_t first = t;
+    smearedKnock(scale);
+    still(first + gapMs - t);
+    smearedKnock(scale);
+  }
+};
+
+// Drives KeepGestures the way the capture hook does: a reported gesture is
+// confirmed (beep and redraw: kConfirmMs with no samples), then the bar has to
+// come to rest before the next one counts.
+struct GestureRig {
+  static constexpr uint32_t kConfirmMs = 150;
+
+  KeepGestures gestures;
+  uint32_t t = 0;
+  int shakes = 0;
+  int knocks = 0;
+  int suppressed = 0;
+  uint32_t fireMs = 0;      // sample that completed the last gesture
+  uint32_t windowMs = 0;    // when its swap window opened
+
+  void feed(float ax, float ay, float az) {
+    const KeepGesture gesture = gestures.feed(ax, ay, az, t, true);
+    suppressed += gestures.suppressed() ? 1 : 0;
+    if (gesture != KeepGesture::None) {
+      shakes += gesture == KeepGesture::Shake ? 1 : 0;
+      knocks += gesture == KeepGesture::Knock ? 1 : 0;
+      fireMs = t;
+      t += kConfirmMs;
+      windowMs = t;
+      gestures.onKeep(t);
+    }
+    t += kSampleMs;
+  }
+  void still(uint32_t durationMs) {
+    for (uint32_t end = t + durationMs; t < end;) {
+      feed(0.0f, 0.0f, 1.0f);
+    }
+  }
+  void stillUntil(uint32_t untilMs) {
+    while (t < untilMs) {
+      feed(0.0f, 0.0f, 1.0f);
+    }
+  }
+  // A 5 Hz, 2 g shake on Y. The hand keeps going through the confirmation.
+  void shake(uint32_t durationMs) {
+    const uint32_t start = t;
+    while (t < start + durationMs) {
+      feed(0.0f, 2.0f * std::sin(2.0f * kPi * 5.0f * static_cast<float>(t - start) / 1000.0f), 1.0f);
+    }
+  }
+  void doubleKnock(uint32_t gapMs) {
+    const uint32_t first = t;
+    for (int knock = 0; knock < 2; ++knock) {
+      feed(0.0f, 0.0f, 2.2f);
+      feed(0.0f, 0.0f, 0.4f);
+      feed(0.0f, 0.0f, 1.24f);
+      if (knock == 0) {
+        stillUntil(first + gapMs);
+      }
+    }
   }
 };
 
@@ -512,6 +588,245 @@ void test_knock_survives_one_sample_hole() {
   TEST_ASSERT_EQUAL_INT(1, rig.fired);
 }
 
+void test_knock_accepts_a_rise_over_several_samples_and_a_ringing_decay() {
+  // What the low-passed accelerometer really delivers. The old state machine
+  // wanted quiet-to-peak between two samples and no dip while ringing down.
+  const uint32_t gaps[] = {160, 250, 390};
+  for (uint32_t gap : gaps) {
+    KnockRig rig;
+    rig.still(3000);
+    const uint32_t firstKnockMs = rig.t;
+    rig.smearedDoubleKnock(gap);
+    rig.still(1000);
+    TEST_ASSERT_EQUAL_INT(1, rig.fired);
+    // The knock starts at its first sample above the quiet level, not its peak.
+    TEST_ASSERT_EQUAL_UINT32(firstKnockMs, rig.detector.onsetMs());
+    TEST_ASSERT_FALSE(rig.detector.inProgress());
+  }
+
+  // A 40 ms hole in the middle of the first knock's ring-down changes nothing.
+  KnockRig holed;
+  holed.still(3000);
+  const uint32_t first = holed.t;
+  holed.feed(0.0f, 0.0f, 1.30f);
+  holed.feed(0.0f, 0.0f, 1.90f);
+  holed.t += 40;
+  holed.still(first + 250 - holed.t);
+  holed.smearedKnock();
+  holed.still(1000);
+  TEST_ASSERT_EQUAL_INT(1, holed.fired);
+}
+
+void test_knock_rejects_soft_long_and_lone_smeared_knocks() {
+  // Never reaches the peak level: a cup put down twice.
+  KnockRig soft;
+  soft.still(3000);
+  soft.smearedDoubleKnock(250, 0.5f);  // peaks at 0.45 g
+  soft.still(1000);
+  TEST_ASSERT_EQUAL_INT(0, soft.fired);
+  TEST_ASSERT_FALSE(soft.detector.inProgress());
+
+  // One knock is still one knock, and while it waits for a partner the
+  // detector says a pair may be forming.
+  KnockRig lone;
+  lone.still(3000);
+  lone.smearedKnock();
+  lone.still(100);
+  TEST_ASSERT_TRUE(lone.detector.inProgress());
+  lone.still(3000);
+  TEST_ASSERT_EQUAL_INT(0, lone.fired);
+  TEST_ASSERT_FALSE(lone.detector.inProgress());
+
+  // Three of them.
+  KnockRig triple;
+  triple.still(3000);
+  const uint32_t start = triple.t;
+  triple.smearedKnock();
+  triple.still(start + 200 - triple.t);
+  triple.smearedKnock();
+  triple.still(start + 400 - triple.t);
+  triple.smearedKnock();
+  triple.still(3000);
+  TEST_ASSERT_EQUAL_INT(0, triple.fired);
+
+  // Each "knock" rings for 120 ms: a wobbling stand, not a knock.
+  KnockRig ringing;
+  ringing.still(3000);
+  for (int i = 0; i < 2; ++i) {
+    const uint32_t begin = ringing.t;
+    ringing.feed(0.0f, 0.0f, 1.9f);
+    while (ringing.t < begin + 120) {
+      ringing.feed(0.0f, 0.0f, (ringing.t / kSampleMs) % 2 == 0 ? 1.3f : 0.7f);
+    }
+    ringing.still(begin + 250 - ringing.t);
+  }
+  ringing.still(1000);
+  TEST_ASSERT_EQUAL_INT(0, ringing.fired);
+
+  // The first knock is real, the "second" only a soft tick: not a pair.
+  KnockRig tick;
+  tick.still(3000);
+  const uint32_t tickStart = tick.t;
+  tick.smearedKnock();
+  tick.still(tickStart + 250 - tick.t);
+  tick.feed(0.0f, 0.0f, 1.2f);
+  tick.still(1000);
+  TEST_ASSERT_EQUAL_INT(0, tick.fired);
+}
+
+void test_knock_clear_refractory_keeps_stillness() {
+  KnockRig rig;
+  rig.still(3000);
+  rig.doubleKnock(250);
+  rig.still(300);
+  TEST_ASSERT_EQUAL_INT(1, rig.fired);
+  rig.detector.clearRefractory();
+  TEST_ASSERT_TRUE(rig.detector.still());  // no new two-second wait
+  rig.still(300);                          // but quiet before the pair is still required
+  rig.doubleKnock(250);
+  rig.still(1000);
+  TEST_ASSERT_EQUAL_INT(2, rig.fired);
+}
+
+// ===========================================================================
+// Gestures: one long shake is one keep, and the correction is heard
+// ===========================================================================
+
+void test_gestures_second_shake_soon_after_the_first_is_heard() {
+  // The reader sees the wrong sentence replay and shakes again within a
+  // second. The detector's own 1.5 s dead time used to swallow that.
+  const uint32_t delays[] = {800, 1200, 2000};
+  for (uint32_t delayMs : delays) {
+    GestureRig rig;
+    rig.still(1000);
+    rig.shake(700);
+    TEST_ASSERT_EQUAL_INT(1, rig.shakes);
+    const uint32_t firstMs = rig.fireMs;
+    const uint32_t windowMs = rig.windowMs;
+    rig.stillUntil(firstMs + delayMs);
+    TEST_ASSERT_TRUE(rig.gestures.rested());
+    rig.shake(700);
+    rig.still(500);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2, rig.shakes, "second shake not heard");
+    // ... and inside the swap window, so it swaps instead of starting a new keep.
+    TEST_ASSERT_FALSE(elapsed(rig.fireMs, windowMs, kSwapWindowMs));
+    TEST_ASSERT_TRUE(rig.gestures.onsetMs() >= firstMs + delayMs);
+  }
+}
+
+void test_gestures_one_long_shake_is_one_keep() {
+  GestureRig rig;
+  rig.still(1000);
+  rig.shake(4000);  // long enough for the detector to re-arm twice
+  rig.still(1000);
+  TEST_ASSERT_EQUAL_INT(1, rig.shakes);
+  TEST_ASSERT_GREATER_OR_EQUAL_INT(1, rig.suppressed);  // it did fire again, and was not counted
+
+  // Stopping for less than kRestMs between two bursts is still one shake.
+  GestureRig bursts;
+  bursts.still(1000);
+  bursts.shake(700);
+  bursts.still(kRestMs - 100);
+  bursts.shake(2500);
+  bursts.still(1000);
+  TEST_ASSERT_EQUAL_INT(1, bursts.shakes);
+}
+
+void test_gestures_swap_window_waits_for_a_shake_in_progress() {
+  // Nothing going on: the window closes on time, measured from when it opened.
+  TEST_ASSERT_FALSE(swapWindowClosed(5000 + kSwapWindowMs - 1, 5000, false));
+  TEST_ASSERT_TRUE(swapWindowClosed(5000 + kSwapWindowMs, 5000, false));
+  // Opened with a later stamp than the loop's clock (after the beep): not closed.
+  TEST_ASSERT_FALSE(swapWindowClosed(5000, 5150, false));
+  // A gesture forming holds it open, but not for ever.
+  TEST_ASSERT_FALSE(swapWindowClosed(5000 + kSwapWindowMs + 100, 5000, true));
+  TEST_ASSERT_TRUE(swapWindowClosed(5000 + kSwapWindowMs + kSwapGraceMs, 5000, true));
+
+  // A second shake that begins just before the window ends completes after
+  // it. The write is held back until the shake is recognised.
+  GestureRig rig;
+  rig.still(1000);
+  rig.shake(700);
+  TEST_ASSERT_EQUAL_INT(1, rig.shakes);
+  const uint32_t windowMs = rig.windowMs;
+  rig.stillUntil(windowMs + kSwapWindowMs - 150);
+  const uint32_t start = rig.t;
+  bool closedBeforeSecond = false;
+  while (rig.shakes < 2 && rig.t < start + 1000) {
+    closedBeforeSecond = closedBeforeSecond ||
+                         swapWindowClosed(rig.t, windowMs, rig.gestures.inProgress(rig.t));
+    rig.feed(0.0f, 2.0f * std::sin(2.0f * kPi * 5.0f * static_cast<float>(rig.t - start) / 1000.0f), 1.0f);
+  }
+  TEST_ASSERT_EQUAL_INT(2, rig.shakes);
+  TEST_ASSERT_TRUE(elapsed(rig.fireMs, windowMs, kSwapWindowMs));  // it did finish late
+  TEST_ASSERT_FALSE(closedBeforeSecond);
+
+  // With nobody shaking, nothing is "in progress" and nothing holds the write.
+  GestureRig idle;
+  idle.still(1000);
+  idle.shake(700);
+  idle.still(kSwapWindowMs);
+  TEST_ASSERT_FALSE(idle.gestures.inProgress(idle.t));
+}
+
+void test_gestures_second_double_knock_is_heard() {
+  GestureRig rig;
+  rig.still(3000);
+  rig.doubleKnock(250);
+  rig.still(400);
+  TEST_ASSERT_EQUAL_INT(1, rig.knocks);
+  TEST_ASSERT_EQUAL_INT(0, rig.shakes);
+  const uint32_t firstMs = rig.fireMs;
+  const uint32_t windowMs = rig.windowMs;
+  rig.stillUntil(firstMs + 900);
+  rig.doubleKnock(250);
+  rig.still(600);
+  TEST_ASSERT_EQUAL_INT(2, rig.knocks);
+  TEST_ASSERT_FALSE(elapsed(rig.fireMs, windowMs, kSwapWindowMs));
+
+  // Knock switched off: the pair is seen but not reported.
+  KeepGestures off;
+  uint32_t t = 0;
+  int reported = 0;
+  auto feed = [&](float z) {
+    reported += off.feed(0.0f, 0.0f, z, t, false) != KeepGesture::None ? 1 : 0;
+    t += kSampleMs;
+  };
+  while (t < 3000) {
+    feed(1.0f);
+  }
+  for (int knock = 0; knock < 2; ++knock) {
+    feed(2.2f);
+    feed(0.4f);
+    feed(1.24f);
+    for (int i = 0; i < 28; ++i) {
+      feed(1.0f);
+    }
+  }
+  while (t < 5000) {
+    feed(1.0f);
+  }
+  TEST_ASSERT_EQUAL_INT(0, reported);
+}
+
+void test_elapsed_reads_a_later_stamp_as_not_yet() {
+  TEST_ASSERT_FALSE(elapsed(1000, 1000, kCardMessageMs));
+  TEST_ASSERT_FALSE(elapsed(1000 + kCardMessageMs - 1, 1000, kCardMessageMs));
+  TEST_ASSERT_TRUE(elapsed(1000 + kCardMessageMs, 1000, kCardMessageMs));
+  // The deck stamps a message with millis() while handling a touch; update()
+  // then compares it with the time read at the top of that same loop, which is
+  // earlier. A plain unsigned subtraction wraps and reads as "long ago".
+  TEST_ASSERT_TRUE(static_cast<uint32_t>(1000u - 1035u) >= kCardMessageMs);  // the old test
+  TEST_ASSERT_FALSE(elapsed(1000, 1001, kCardMessageMs));
+  TEST_ASSERT_FALSE(elapsed(1000, 1035, kCardMessageMs));
+  TEST_ASSERT_FALSE(elapsed(1000, 4000, kCardMessageMs));  // a book load took three seconds
+  TEST_ASSERT_FALSE(elapsed(1035 + kCardMessageMs - 1, 1035, kCardMessageMs));
+  TEST_ASSERT_TRUE(elapsed(1035 + kCardMessageMs, 1035, kCardMessageMs));
+  // Across the 49-day millis() wrap.
+  TEST_ASSERT_FALSE(elapsed(100, 0xFFFFFF00u, kCardMessageMs));
+  TEST_ASSERT_TRUE(elapsed(kCardMessageMs, 0xFFFFFF00u, kCardMessageMs));
+}
+
 // ===========================================================================
 // Sentence picker
 // ===========================================================================
@@ -752,6 +1067,56 @@ void test_pick_trims_overlong_sentences_around_the_anchor() {
   TEST_ASSERT_FALSE(span.trimmedEnd);
 }
 
+void test_pick_gesture_after_lifting_the_thumb_follows_playback() {
+  uint32_t onset = 10000;
+  TEST_ASSERT_TRUE(gestureFollowsPlayback(true, true, 10400, false, onset));
+  TEST_ASSERT_EQUAL_UINT32(10000, onset);  // playing: the shake's own onset
+
+  // Never played on this visit to the reader: the word on screen is meant.
+  TEST_ASSERT_FALSE(gestureFollowsPlayback(false, false, 0, false, onset));
+
+  // Thumb lifted 400 ms before the shake began: lifting was the reaction.
+  TEST_ASSERT_TRUE(gestureFollowsPlayback(false, true, 9600, false, onset));
+  TEST_ASSERT_EQUAL_UINT32(9600, onset);
+
+  // Playback stopped after the shake had begun (the thumb slipped): unchanged.
+  onset = 10000;
+  TEST_ASSERT_TRUE(gestureFollowsPlayback(false, true, 10100, false, onset));
+  TEST_ASSERT_EQUAL_UINT32(10000, onset);
+
+  // Paused for a second or more: a deliberate "this one".
+  TEST_ASSERT_FALSE(gestureFollowsPlayback(false, true, 10000 - kPauseToGestureMs, false, onset));
+  TEST_ASSERT_TRUE(gestureFollowsPlayback(false, true, 10001 - kPauseToGestureMs, false, onset));
+  onset = 10000;
+
+  // "Pause mode: Sentence" parks the reader on a sentence's last word: that
+  // sentence is on screen and is the one meant.
+  TEST_ASSERT_FALSE(gestureFollowsPlayback(false, true, 9800, true, onset));
+  TEST_ASSERT_EQUAL_UINT32(10000, onset);
+
+  // End to end at 400 wpm (150 ms a word), sentences of 8 words. The reader
+  // finishes sentence 0, the thumb comes up two words into sentence 1 and the
+  // shake starts 400 ms later.
+  Text text = Text::uniform(4, 8);
+  WordHistory history;
+  play(history, 0, 9, 1000, 150);
+  const uint32_t stoppedMs = 1000 + 9 * 150 + 50;
+  PickRequest request;
+  request.currentIndex = 9;
+  request.wordCount = text.ends.size();
+  request.onsetMs = stoppedMs + 400;
+  // The old rule: paused, so the sentence around the current word. Wrong one.
+  request.playing = false;
+  TEST_ASSERT_EQUAL_UINT32(8, pickSentence(request, history, textEnds, &text).start);
+  // The new rule.
+  request.playing = gestureFollowsPlayback(false, true, stoppedMs, false, request.onsetMs);
+  TEST_ASSERT_TRUE(request.playing);
+  const KeepSpan span = pickSentence(request, history, textEnds, &text);
+  TEST_ASSERT_TRUE(span.valid);
+  TEST_ASSERT_EQUAL_UINT32(0, span.start);
+  TEST_ASSERT_EQUAL_UINT32(7, span.end);
+}
+
 void test_sentence_before_is_the_swap_target() {
   Text text = Text::uniform(10, 10);
   KeepSpan span = sentenceBefore(20, text.ends.size(), textEnds, &text);
@@ -912,18 +1277,96 @@ void test_rest_gate_makes_one_long_shake_one_keep() {
 
 void test_sanitize_strips_tabs_newlines_and_controls() {
   char out[64];
-  TEST_ASSERT_EQUAL_UINT32(7, sanitizeField("  a\tb\r\nc \x01 d  ", out, sizeof(out)));
+  TEST_ASSERT_EQUAL_UINT32(7, sanitizeField("  a\tb\r\nc \x1F\x7F d  ", out, sizeof(out)));
   TEST_ASSERT_EQUAL_STRING("a b c d", out);
   TEST_ASSERT_EQUAL_UINT32(0, sanitizeField("\t\n\r ", out, sizeof(out)));
   TEST_ASSERT_EQUAL_STRING("", out);
   TEST_ASSERT_EQUAL_UINT32(0, sanitizeField(nullptr, out, sizeof(out)));
 
-  // Cut to fit, never in the middle of a UTF-8 character.
+  // Cut to fit. One byte is one character, so any byte is a boundary.
   char small[6];
-  sanitizeField("ab\xC3\xA9\xC3\xA9\xC3\xA9", small, sizeof(small));  // "ab" + three e-acute
-  TEST_ASSERT_EQUAL_STRING("ab\xC3\xA9", small);
+  sanitizeField("ab\xE9\xE9\xE9\x81", small, sizeof(small));  // "ab", three e-acute, an oe ligature
+  TEST_ASSERT_EQUAL_STRING("ab\xE9\xE9\xE9", small);
   sanitizeField("abcdefgh", small, sizeof(small));
   TEST_ASSERT_EQUAL_STRING("abcde", small);
+}
+
+void test_sanitize_keeps_the_letters_stored_below_0x20() {
+  // The reader's storage encoding keeps Czech and Hungarian letters and the
+  // Spanish inverted marks at 0x01-0x08 and 0x0E-0x17. They are text.
+  char out[64];
+  sanitizeField("\x17Qu\xE9 hora es?", out, sizeof(out));  // inverted question mark first
+  TEST_ASSERT_EQUAL_STRING("\x17Qu\xE9 hora es?", out);
+  sanitizeField("p\x08\xEDtel\t\x16Hola!", out, sizeof(out));  // r-caron inside a word
+  TEST_ASSERT_EQUAL_STRING("p\x08\xEDtel \x16Hola!", out);
+  for (unsigned byte = 1; byte < 0x20; ++byte) {
+    const char in[] = {'a', static_cast<char>(byte), 'b', '\0'};
+    sanitizeField(in, out, sizeof(out));
+    if (LatinText::isLowCustomSlotByte(static_cast<uint8_t>(byte))) {
+      TEST_ASSERT_EQUAL_STRING_MESSAGE(in, out, "a storage letter was dropped");
+    } else {
+      TEST_ASSERT_EQUAL_STRING("a b", out);
+    }
+  }
+
+  // The jump compares the stored first word with the reader's own word.
+  QuoteBuilder builder(out, sizeof(out));
+  builder.add("\x17Qu\xE9");
+  builder.add("hora");
+  builder.add("es?");
+  builder.finish(false);
+  TEST_ASSERT_EQUAL_STRING("\x17Qu\xE9 hora es?", out);
+  KeepRecord record = sampleRecord();
+  std::strcpy(record.text, out);
+  char line[kMaxLineBytes];
+  const size_t length = encodeTsvLine(record, line, sizeof(line));
+  TEST_ASSERT_GREATER_THAN_UINT32(0, length);
+  KeepRecord parsed;
+  TEST_ASSERT_TRUE(parseTsvLine(line, length - 1, parsed));
+  char first[16];
+  TEST_ASSERT_EQUAL_UINT32(4, firstQuoteWord(parsed.text, first, sizeof(first)));
+  TEST_ASSERT_EQUAL_STRING("\x17Qu\xE9", first);
+}
+
+void test_storage_table_matches_the_reader() {
+  // core/StorageText is an Arduino-free copy of src/text/LatinText.h.
+  for (unsigned value = 0; value < 256; ++value) {
+    const uint8_t byte = static_cast<uint8_t>(value);
+    TEST_ASSERT_EQUAL(LatinText::isLowCustomSlotByte(byte), isStorageLetterByte(byte));
+    const uint16_t codepoint = storageCodepoint(byte);
+    if (codepoint == 0) {
+      TEST_ASSERT_TRUE(byte < 0x20 || byte == 0x7F);
+      TEST_ASSERT_EQUAL_UINT32(0, storageUtf8Length(byte));
+      continue;
+    }
+    TEST_ASSERT_TRUE(codepoint < 0x800);  // two UTF-8 bytes at most
+    TEST_ASSERT_EQUAL_UINT32(codepoint < 0x80 ? 1 : 2, storageUtf8Length(byte));
+    if (byte == 0xA0) {
+      continue;  // a no-break space: the reader turns it into a space on load
+    }
+    uint8_t back = 0;
+    char message[48];
+    std::snprintf(message, sizeof(message), "byte 0x%02X -> U+%04X", value, codepoint);
+    TEST_ASSERT_TRUE_MESSAGE(LatinText::storageByteForCodepoint(codepoint, back), message);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(byte, back, message);
+  }
+  // Every character the reader can store comes back out of its byte.
+  for (uint32_t codepoint = 0; codepoint < 0x3000; ++codepoint) {
+    uint8_t byte = 0;
+    if (LatinText::storageByteForCodepoint(codepoint, byte)) {
+      TEST_ASSERT_EQUAL_UINT32(codepoint, storageCodepoint(byte));
+    }
+  }
+  char utf8[2];
+  TEST_ASSERT_EQUAL_UINT32(1, storageToUtf8('A', utf8));
+  TEST_ASSERT_EQUAL_CHAR('A', utf8[0]);
+  TEST_ASSERT_EQUAL_UINT32(2, storageToUtf8(0xE9, utf8));  // e-acute
+  TEST_ASSERT_EQUAL_HEX8(0xC3, static_cast<uint8_t>(utf8[0]));
+  TEST_ASSERT_EQUAL_HEX8(0xA9, static_cast<uint8_t>(utf8[1]));
+  TEST_ASSERT_EQUAL_UINT32(2, storageToUtf8(0x08, utf8));  // r-caron, U+0159
+  TEST_ASSERT_EQUAL_HEX8(0xC5, static_cast<uint8_t>(utf8[0]));
+  TEST_ASSERT_EQUAL_HEX8(0x99, static_cast<uint8_t>(utf8[1]));
+  TEST_ASSERT_EQUAL_UINT32(0, storageToUtf8('\n', utf8));
 }
 
 void test_tsv_round_trip_with_tabs_and_newlines() {
@@ -967,6 +1410,47 @@ void test_tsv_round_trip_with_tabs_and_newlines() {
   char again[kMaxLineBytes];
   TEST_ASSERT_EQUAL_UINT32(length, encodeTsvLine(parsed, again, sizeof(again)));
   TEST_ASSERT_EQUAL_STRING(line, again);
+}
+
+void test_tsv_book_path_is_stored_byte_for_byte() {
+  // The jump finds the book by this exact string. Collapsing the two spaces
+  // (as text fields do) would make every keep from this book "not found".
+  const char *path = "/books/books/Borges -  Ficciones .rsvp";
+  KeepRecord record = sampleRecord();
+  std::strcpy(record.bookPath, path);
+  char line[kMaxLineBytes];
+  const size_t length = encodeTsvLine(record, line, sizeof(line));
+  TEST_ASSERT_GREATER_THAN_UINT32(0, length);
+  KeepRecord parsed;
+  TEST_ASSERT_TRUE(parseTsvLine(line, length - 1, parsed));
+  TEST_ASSERT_EQUAL_STRING(path, parsed.bookPath);
+
+  char out[kMaxPathBytes];
+  TEST_ASSERT_EQUAL_UINT32(std::strlen(path), copyPath(path, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING(path, out);
+  TEST_ASSERT_EQUAL_UINT32(11, copyPath(" /b/ a .txt", out, sizeof(out)));  // leading space kept too
+  TEST_ASSERT_EQUAL_STRING(" /b/ a .txt", out);
+
+  // A path that cannot be stored exactly is not stored at all: the card then
+  // says there is no book, instead of failing the lookup with a wrong name.
+  std::strcpy(out, "stale");
+  TEST_ASSERT_EQUAL_UINT32(0, copyPath("/books/a\tb.rsvp", out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("", out);
+  TEST_ASSERT_EQUAL_UINT32(0, copyPath("/books/a\nb.rsvp", out, sizeof(out)));
+  TEST_ASSERT_EQUAL_UINT32(0, copyPath(nullptr, out, sizeof(out)));
+  const std::string tooLong = "/books/books/" + std::string(kMaxPathBytes, 'x') + ".rsvp";
+  TEST_ASSERT_EQUAL_UINT32(0, copyPath(tooLong.c_str(), out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("", out);
+  const std::string longest = "/" + std::string(kMaxPathBytes - 2, 'x');
+  TEST_ASSERT_EQUAL_UINT32(kMaxPathBytes - 1, copyPath(longest.c_str(), out, sizeof(out)));
+
+  // A record whose path holds a tab still makes a well-formed line.
+  std::strcpy(record.bookPath, "/books/a\tb.rsvp");
+  const size_t badLength = encodeTsvLine(record, line, sizeof(line));
+  TEST_ASSERT_GREATER_THAN_UINT32(0, badLength);
+  TEST_ASSERT_TRUE(parseTsvLine(line, badLength - 1, parsed));
+  TEST_ASSERT_EQUAL_STRING("", parsed.bookPath);
+  TEST_ASSERT_EQUAL_STRING(record.text, parsed.text);
 }
 
 void test_tsv_clock_not_set_and_empty_chapter() {
@@ -1101,6 +1585,113 @@ void test_line_reader_chunks_crlf_long_lines_and_early_stop() {
   TEST_ASSERT_EQUAL_UINT32(1, first.text.size());
 }
 
+void test_line_reader_flush_hands_out_a_last_line_without_newline() {
+  // quotes.txt saved from an editor with no final newline: three quotes, not two.
+  const std::string file = "one\ntwo -- B\r\nthree -- C";
+  char buffer[32];
+  for (size_t chunk = 1; chunk <= file.size(); ++chunk) {
+    LineReader reader(buffer, sizeof(buffer));
+    Lines lines;
+    for (size_t at = 0; at < file.size(); at += chunk) {
+      const size_t size = at + chunk <= file.size() ? chunk : file.size() - at;
+      TEST_ASSERT_TRUE(reader.feed(file.data() + at, size, collectLine, &lines));
+    }
+    TEST_ASSERT_EQUAL_UINT32(2, lines.text.size());  // without flush: the strict index rule
+    TEST_ASSERT_EQUAL_UINT32(10, reader.danglingBytes());
+    TEST_ASSERT_TRUE(reader.flush(collectLine, &lines));
+    TEST_ASSERT_EQUAL_UINT32(3, lines.text.size());
+    TEST_ASSERT_EQUAL_STRING("three -- C", lines.text[2].c_str());
+    TEST_ASSERT_EQUAL_UINT32(14, lines.offsets[2]);
+    TEST_ASSERT_EQUAL_UINT32(0, reader.danglingBytes());
+    TEST_ASSERT_TRUE(reader.flush(collectLine, &lines));  // once only
+    TEST_ASSERT_EQUAL_UINT32(3, lines.text.size());
+  }
+
+  // A one-line file with no newline at all, and a '\r' left at its end.
+  LineReader single(buffer, sizeof(buffer));
+  Lines one;
+  single.feed("Festina lente.\r", 15, collectLine, &one);
+  TEST_ASSERT_EQUAL_UINT32(0, one.text.size());
+  single.flush(collectLine, &one);
+  TEST_ASSERT_EQUAL_UINT32(1, one.text.size());
+  TEST_ASSERT_EQUAL_STRING("Festina lente.", one.text[0].c_str());
+  KeepRecord quote;
+  TEST_ASSERT_TRUE(parseQuoteLine(one.text[0].data(), one.text[0].size(), quote));
+  TEST_ASSERT_EQUAL_STRING("Festina lente.", quote.text);
+
+  // A file that ends with its newline has nothing to flush; an over-long last
+  // line is skipped and counted, like any other.
+  LineReader clean(buffer, sizeof(buffer));
+  Lines cleanLines;
+  clean.feed("a\nb\n", 4, collectLine, &cleanLines);
+  clean.flush(collectLine, &cleanLines);
+  TEST_ASSERT_EQUAL_UINT32(2, cleanLines.text.size());
+  LineReader longTail(buffer, sizeof(buffer));
+  Lines tail;
+  const std::string longFile = "a\n" + std::string(100, 'x');
+  longTail.feed(longFile.data(), longFile.size(), collectLine, &tail);
+  TEST_ASSERT_TRUE(longTail.flush(collectLine, &tail));
+  TEST_ASSERT_EQUAL_UINT32(1, tail.text.size());
+  TEST_ASSERT_EQUAL_UINT32(1, longTail.skippedLines());
+
+  // The callback's "stop" comes back from flush too.
+  LineReader stopping(buffer, sizeof(buffer));
+  Lines stop;
+  stop.stopAfter = 1;
+  stopping.feed("only", 4, collectLine, &stop);
+  TEST_ASSERT_FALSE(stopping.flush(collectLine, &stop));
+}
+
+void test_markdown_is_utf8() {
+  // The index keeps the reader's bytes; the export is read on a computer.
+  KeepRecord record = sampleRecord();
+  std::strcpy(record.title, "Caf\xE9");                             // Cafe with e-acute
+  std::strcpy(record.chapter, "\x84\xE1st 1");                      // C-caron, a-acute, "st 1"
+  std::strcpy(record.text, "\x17Qu\xE9 hora es, p\x08\xEDtel?");   // inverted ?, e-acute, r-caron, i-acute
+  char out[kMaxMarkdownBytes];
+  TEST_ASSERT_GREATER_THAN_UINT32(0, encodeMarkdownHeader(record.title, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("# Caf\xC3\xA9\n\n", out);
+  const size_t length = encodeMarkdownBlock(record, 60, out, sizeof(out));
+  TEST_ASSERT_EQUAL_UINT32(std::strlen(out), length);
+  TEST_ASSERT_EQUAL_STRING(
+      "> \xC2\xBFQu\xC3\xA9 hora es, p\xC5\x99\xC3\xADtel?\n"
+      ">\n"
+      "> -- *Caf\xC3\xA9*, \xC4\x8C\xC3\xA1st 1, 43%, 2026-12-20\n"
+      "\n",
+      out);
+
+  // The index line keeps the bytes as they are.
+  char line[kMaxLineBytes];
+  TEST_ASSERT_GREATER_THAN_UINT32(0, encodeTsvLine(record, line, sizeof(line)));
+  TEST_ASSERT_NOT_NULL(std::strstr(line, "\x17Qu\xE9 hora es, p\x08\xEDtel?"));
+
+  // The largest record there can be, every character two bytes in UTF-8,
+  // still fits one block; and what comes out is valid UTF-8.
+  KeepRecord full;
+  full.percent = 100;
+  full.epoch = 4294967295u;
+  std::memset(full.title, 0xE9, sizeof(full.title) - 1);
+  std::memset(full.chapter, 0x08, sizeof(full.chapter) - 1);
+  std::memset(full.text, 0x81, sizeof(full.text) - 1);
+  const size_t fullLength = encodeMarkdownBlock(full, 0, out, sizeof(out));
+  TEST_ASSERT_GREATER_THAN_UINT32(2 * (sizeof(full.text) - 1), fullLength);
+  for (size_t i = 0; i < fullLength;) {
+    const unsigned char lead = static_cast<unsigned char>(out[i]);
+    if (lead < 0x80) {
+      ++i;
+      continue;
+    }
+    TEST_ASSERT_TRUE(lead >= 0xC2 && lead <= 0xDF);
+    TEST_ASSERT_TRUE(i + 1 < fullLength);
+    TEST_ASSERT_EQUAL_HEX8(0x80, static_cast<unsigned char>(out[i + 1]) & 0xC0);
+    i += 2;
+  }
+  // Too small a buffer is refused whole, never cut inside a character.
+  char small[24];
+  TEST_ASSERT_EQUAL_UINT32(0, encodeMarkdownBlock(record, 0, small, sizeof(small)));
+  TEST_ASSERT_EQUAL_STRING("", small);
+}
+
 void test_markdown_block_and_header() {
   const KeepRecord record = sampleRecord();
   char out[kMaxLineBytes];
@@ -1169,6 +1760,14 @@ void test_quote_line_parsing() {
   TEST_ASSERT_EQUAL_STRING("-- Someone", quote.text);
   TEST_ASSERT_EQUAL_STRING("", quote.title);
 
+  // The store hands lines over already converted from UTF-8 to the reader's
+  // bytes (RsvpText::normalizeDisplayText): "Cosi e la vita" with two graves.
+  const char *accented = "Cos\xEC \xE8 la vita -- Pap\xE0";
+  TEST_ASSERT_TRUE(parseQuoteLine(accented, std::strlen(accented), quote));
+  TEST_ASSERT_EQUAL_STRING("Cos\xEC \xE8 la vita", quote.text);
+  TEST_ASSERT_EQUAL_STRING("Pap\xE0", quote.title);
+  TEST_ASSERT_EQUAL_UINT32(4, countWords(quote.text));
+
   TEST_ASSERT_FALSE(parseQuoteLine("", 0, quote));
   TEST_ASSERT_FALSE(parseQuoteLine("   \t ", 5, quote));
   TEST_ASSERT_FALSE(parseQuoteLine("\xEF\xBB\xBF", 3, quote));
@@ -1235,8 +1834,39 @@ void test_word_helpers() {
   TEST_ASSERT_EQUAL_STRING("", first);
 
   char label[32];
-  tinyLabel("Caf\xC3\xA9 \xE6\x97\xA5\tx", label, sizeof(label));
-  TEST_ASSERT_EQUAL_STRING("Caf? ? x", label);  // one '?' per character, not per byte
+  tinyLabel("Caf\xE9 \x08\x81\tx", label, sizeof(label));  // e-acute, r-caron, oe ligature
+  TEST_ASSERT_EQUAL_STRING("Caf? ?? x", label);  // one '?' per character; none vanish
+}
+
+void test_kept_note_names_the_sentence() {
+  // Paused, nothing replays: the footer says which sentence was taken.
+  char note[kKeptNoteMaxChars + 1];
+  TEST_ASSERT_EQUAL_UINT32(20, keptNote("KEPT: ", "Festina lente.", kKeptNoteMaxChars, note, sizeof(note)));
+  TEST_ASSERT_EQUAL_STRING("KEPT: Festina lente.", note);
+  keptNote("KEPT: ", "It was the best of times, it was the worst of times.", kKeptNoteMaxChars, note,
+           sizeof(note));
+  TEST_ASSERT_EQUAL_STRING("KEPT: It was the best of times, it ...", note);
+  keptNote("KEPT INSTEAD: ", "... Caf\xE9 p\x08\xEDtel", kKeptNoteMaxChars, note, sizeof(note));
+  TEST_ASSERT_EQUAL_STRING("KEPT INSTEAD: ... Caf? p??tel", note);  // the footer font is ASCII only
+
+  // Never longer than asked, whatever the words; whole words only.
+  const std::string longWord(80, 'w');
+  TEST_ASSERT_TRUE(keptNote("KEPT: ", longWord.c_str(), kKeptNoteMaxChars, note, sizeof(note)) <=
+                   kKeptNoteMaxChars);
+  TEST_ASSERT_EQUAL_STRING("KEPT: ...", note);
+  for (size_t maxChars = 0; maxChars <= kKeptNoteMaxChars; ++maxChars) {
+    char guarded[kKeptNoteMaxChars + 8];
+    std::memset(guarded, '#', sizeof(guarded));
+    const size_t length = keptNote("KEPT: ", "one two three four five six seven eight nine", maxChars,
+                                   guarded, kKeptNoteMaxChars + 1);
+    TEST_ASSERT_TRUE(length <= maxChars);
+    TEST_ASSERT_EQUAL_UINT32(length, std::strlen(guarded));
+    for (size_t i = kKeptNoteMaxChars + 1; i < sizeof(guarded); ++i) {
+      TEST_ASSERT_EQUAL_CHAR('#', guarded[i]);
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT32(6, keptNote("KEPT: ", "", kKeptNoteMaxChars, note, sizeof(note)));
+  TEST_ASSERT_EQUAL_UINT32(0, keptNote("KEPT: ", "x", kKeptNoteMaxChars, note, 0));
 }
 
 void test_quote_builder_joins_trims_and_never_overflows() {
@@ -1295,82 +1925,291 @@ void test_quote_builder_joins_trims_and_never_overflows() {
 // Return point
 // ===========================================================================
 
-void test_return_same_book_is_one_open() {
+// Book A is where the reader was; B is the book a jump opened; C is a third.
+constexpr char kBookA[] = "/books/books/a.rsvp";
+constexpr char kBookB[] = "/books/books/b.rsvp";
+constexpr char kBookC[] = "/books/books/c.rsvp";
+
+// Reading A at `origIndex`, jumped to word `jumpIndex` of `destPath`, which
+// had been at `destIndex`.
+ReturnPoint pointFor(uint32_t origIndex, const char *destPath, uint32_t destIndex, uint32_t jumpIndex) {
   ReturnPoint point;
   point.valid = true;
-  std::strcpy(point.origPath, "/books/books/a.rsvp");
-  point.origIndex = 100;
-  std::strcpy(point.destPath, "/books/books/a.rsvp");
-  point.destIndex = 100;
-  const ReturnPlan plan = planReturn(point);
-  TEST_ASSERT_EQUAL_UINT32(1, plan.count);
-  TEST_ASSERT_EQUAL_STRING("/books/books/a.rsvp", plan.steps[0].path);
-  TEST_ASSERT_EQUAL_UINT32(100, plan.steps[0].index);
-  TEST_ASSERT_FALSE(plan.steps[0].stayInLab);
+  std::strcpy(point.origPath, kBookA);
+  point.origIndex = origIndex;
+  std::strcpy(point.destPath, destPath);
+  point.destIndex = destIndex;
+  point.jumpIndex = jumpIndex;
+  return point;
+}
 
-  // No destination recorded at all is also a single open.
-  point.destPath[0] = '\0';
-  TEST_ASSERT_EQUAL_UINT32(1, planReturn(point).count);
+JumpInput jumpFrom(const char *currentPath, uint32_t currentIndex, const char *destPath, uint32_t jumpIndex,
+                   uint32_t destSaved, uint32_t oldDestSaved) {
+  JumpInput in;
+  in.haveCurrent = true;
+  in.currentPath = currentPath;
+  in.currentIndex = currentIndex;
+  in.destPath = destPath;
+  in.jumpIndex = jumpIndex;
+  in.destSaved = destSaved;
+  in.oldDestSaved = oldDestSaved;
+  return in;
+}
+
+void test_return_near_jump_target() {
+  TEST_ASSERT_TRUE(nearJumpTarget(1200, 1200));
+  TEST_ASSERT_TRUE(nearJumpTarget(1200 + kReturnNearWords, 1200));
+  TEST_ASSERT_FALSE(nearJumpTarget(1200 + kReturnNearWords + 1, 1200));
+  TEST_ASSERT_TRUE(nearJumpTarget(0, 1200));  // scrubbed back a little
+  TEST_ASSERT_FALSE(nearJumpTarget(0, kReturnNearWords + 1));
+  // Unknown is never "near": nothing old is put back on a guess.
+  TEST_ASSERT_FALSE(nearJumpTarget(kNoPosition, 1200));
+  TEST_ASSERT_FALSE(nearJumpTarget(1200, kNoPosition));
+  TEST_ASSERT_FALSE(nearJumpTarget(kNoPosition, kNoPosition));
+}
+
+void test_return_same_book_is_one_open() {
+  const ReturnPoint point = pointFor(5000, kBookA, 5000, 1200);
+  // Peeked at the keep and read a page of it: straight back to the old word.
+  ReturnPlan plan = planReturn(point, 1500, 1500);
+  TEST_ASSERT_EQUAL_UINT32(1, plan.count);
+  TEST_ASSERT_EQUAL_STRING(kBookA, plan.steps[0].path);
+  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[0].index);
+  TEST_ASSERT_FALSE(plan.steps[0].stayInLab);
+  TEST_ASSERT_FALSE(returnNeedsConfirm(point, 1500));
+  TEST_ASSERT_TRUE(returnIsSameBook(point));
+  TEST_ASSERT_EQUAL_UINT32(5000, returnDestIndex(point));
+
+  // Read on for 150 pages from the keep. The stored word is still the only
+  // record of the old place, so it stays reachable, but the deck asks first.
+  plan = planReturn(point, 40000, 40000);
+  TEST_ASSERT_EQUAL_UINT32(1, plan.count);
+  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[0].index);
+  TEST_ASSERT_TRUE(returnNeedsConfirm(point, 40000));
+
+  // No destination recorded at all is also a single open in the origin's book.
+  ReturnPoint bare = point;
+  bare.destPath[0] = '\0';
+  bare.destIndex = kNoPosition;
+  TEST_ASSERT_EQUAL_UINT32(1, planReturn(bare, 1500, 1500).count);
+  TEST_ASSERT_EQUAL_STRING(kBookA, returnDestPath(bare));
+  TEST_ASSERT_EQUAL_UINT32(5000, returnDestIndex(bare));
+
+  TEST_ASSERT_EQUAL_UINT32(0, planReturn(ReturnPoint{}, 0, 0).count);  // nothing stored
+  TEST_ASSERT_FALSE(returnNeedsConfirm(ReturnPoint{}, 0));
 }
 
 void test_return_other_book_restores_destination_first() {
-  ReturnPoint point;
-  point.valid = true;
-  std::strcpy(point.origPath, "/books/books/a.rsvp");
-  point.origIndex = 100;
-  std::strcpy(point.destPath, "/books/books/b.rsvp");
-  point.destIndex = 777;
-  ReturnPlan plan = planReturn(point);
+  const ReturnPoint point = pointFor(5000, kBookB, 777, 1200);
+  // Peeked in B (now a few words past the keep), A untouched since the jump.
+  ReturnPlan plan = planReturn(point, 5000, 1260);
   TEST_ASSERT_EQUAL_UINT32(2, plan.count);
   // First the book the jump opened gets its old place back, silently ...
-  TEST_ASSERT_EQUAL_STRING("/books/books/b.rsvp", plan.steps[0].path);
+  TEST_ASSERT_EQUAL_STRING(kBookB, plan.steps[0].path);
   TEST_ASSERT_EQUAL_UINT32(777, plan.steps[0].index);
   TEST_ASSERT_TRUE(plan.steps[0].stayInLab);
   // ... then the reader goes home.
-  TEST_ASSERT_EQUAL_STRING("/books/books/a.rsvp", plan.steps[1].path);
-  TEST_ASSERT_EQUAL_UINT32(100, plan.steps[1].index);
+  TEST_ASSERT_EQUAL_STRING(kBookA, plan.steps[1].path);
+  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[1].index);
   TEST_ASSERT_FALSE(plan.steps[1].stayInLab);
+  TEST_ASSERT_FALSE(returnNeedsConfirm(point, 1260));  // two books: nothing newer is at risk
 
   // A book that had never been opened goes back to its first word.
-  point.destIndex = kNoPosition;
-  plan = planReturn(point);
+  ReturnPoint fresh = point;
+  fresh.destIndex = kNoPosition;
+  plan = planReturn(fresh, 5000, 1260);
   TEST_ASSERT_EQUAL_UINT32(2, plan.count);
   TEST_ASSERT_EQUAL_UINT32(0, plan.steps[0].index);
-
-  TEST_ASSERT_EQUAL_UINT32(0, planReturn(ReturnPoint{}).count);  // nothing stored
 }
 
-void test_jump_plan_never_overwrites_the_first_origin() {
-  ReturnPoint none;
-  JumpPlan plan = planJump(none, true, "/b");
-  TEST_ASSERT_TRUE(plan.storeOrigin);
-  TEST_ASSERT_TRUE(plan.storeDestination);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  plan = planJump(none, false, "/b");  // demo text open: no place to lose
-  TEST_ASSERT_FALSE(plan.storeOrigin);
-  TEST_ASSERT_FALSE(plan.storeDestination);
+void test_return_never_puts_an_old_place_over_a_newer_one() {
+  const ReturnPoint point = pointFor(5000, kBookB, 777, 1200);
 
-  ReturnPoint point;
-  point.valid = true;
-  std::strcpy(point.origPath, "/a");
-  std::strcpy(point.destPath, "/b");
-  // Second jump, same destination book or back into the origin's book.
-  for (const char *dest : {"/b", "/a"}) {
-    plan = planJump(point, true, dest);
-    TEST_ASSERT_FALSE(plan.storeOrigin);
-    TEST_ASSERT_FALSE(plan.storeDestination);
-    TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  }
-  // Second jump into a third book: /b gets its place back, /c is recorded.
-  plan = planJump(point, true, "/c");
-  TEST_ASSERT_FALSE(plan.storeOrigin);
-  TEST_ASSERT_TRUE(plan.storeDestination);
-  TEST_ASSERT_TRUE(plan.restoreOldDestination);
-  // The first jump stayed inside the origin's book: nothing to restore.
-  std::strcpy(point.destPath, "/a");
-  plan = planJump(point, true, "/c");
-  TEST_ASSERT_TRUE(plan.storeDestination);
+  // Drawn in: 150 pages of B read since the jump. B stays where it is; only
+  // the origin is reopened.
+  ReturnPlan plan = planReturn(point, 5000, 46200);
+  TEST_ASSERT_EQUAL_UINT32(1, plan.count);
+  TEST_ASSERT_EQUAL_STRING(kBookA, plan.steps[0].path);
+  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[0].index);
+  TEST_ASSERT_FALSE(plan.steps[0].stayInLab);
+
+  // Went back to A through the Books menu and read on to word 20000. The
+  // stored 5000 is stale: A opens at its own newest place. B, still at the
+  // keep, does get its old place back.
+  plan = planReturn(point, 20000, 1200);
+  TEST_ASSERT_EQUAL_UINT32(2, plan.count);
+  TEST_ASSERT_EQUAL_STRING(kBookB, plan.steps[0].path);
+  TEST_ASSERT_EQUAL_UINT32(777, plan.steps[0].index);
+  TEST_ASSERT_EQUAL_STRING(kBookA, plan.steps[1].path);
+  TEST_ASSERT_EQUAL_UINT32(20000, plan.steps[1].index);
+
+  // Both moved on: one open, at A's newest place.
+  plan = planReturn(point, 20000, 46200);
+  TEST_ASSERT_EQUAL_UINT32(1, plan.count);
+  TEST_ASSERT_EQUAL_UINT32(20000, plan.steps[0].index);
+
+  // Nothing saved for A (should not happen): the stored word is the fallback.
+  plan = planReturn(point, kNoPosition, 46200);
+  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[0].index);
+
+  // A point stored without a jump index: nothing is known, nothing is put back.
+  ReturnPoint legacy = point;
+  legacy.jumpIndex = kNoPosition;
+  TEST_ASSERT_EQUAL_UINT32(1, planReturn(legacy, 5000, 1200).count);
+}
+
+void test_jump_plan_first_jump_and_demo_text() {
+  const ReturnPoint none;
+  ReturnPoint updated;
+  // Reading A at 5000, tap a keep at word 1200 of B (B was at 777).
+  JumpPlan plan = planJump(none, jumpFrom(kBookA, 5000, kBookB, 1200, 777, kNoPosition), updated);
+  TEST_ASSERT_TRUE(plan.pointChanged);
   TEST_ASSERT_FALSE(plan.restoreOldDestination);
+  TEST_ASSERT_TRUE(updated.valid);
+  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
+  TEST_ASSERT_EQUAL_STRING(kBookB, updated.destPath);
+  TEST_ASSERT_EQUAL_UINT32(777, updated.destIndex);
+  TEST_ASSERT_EQUAL_UINT32(1200, updated.jumpIndex);
+
+  // A keep from the book that is open: one book, one old place.
+  plan = planJump(none, jumpFrom(kBookA, 5000, kBookA, 1200, 5000, kNoPosition), updated);
+  TEST_ASSERT_TRUE(plan.pointChanged);
+  TEST_ASSERT_TRUE(returnIsSameBook(updated));
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.destIndex);
+  TEST_ASSERT_EQUAL_UINT32(1200, updated.jumpIndex);
+
+  // A book never opened before.
+  planJump(none, jumpFrom(kBookA, 5000, kBookB, 1200, kNoPosition, kNoPosition), updated);
+  TEST_ASSERT_EQUAL_UINT32(kNoPosition, updated.destIndex);
+  TEST_ASSERT_EQUAL_UINT32(0, returnDestIndex(updated));
+
+  // Demo text open: no place to lose, nothing stored, an existing point untouched.
+  JumpInput demo = jumpFrom("", 0, kBookB, 1200, 777, kNoPosition);
+  demo.haveCurrent = false;
+  plan = planJump(none, demo, updated);
+  TEST_ASSERT_FALSE(plan.pointChanged);
+  TEST_ASSERT_FALSE(plan.restoreOldDestination);
+  TEST_ASSERT_FALSE(updated.valid);
+  const ReturnPoint existing = pointFor(5000, kBookB, 777, 1200);
+  plan = planJump(existing, demo, updated);
+  TEST_ASSERT_FALSE(plan.pointChanged);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
+  TEST_ASSERT_EQUAL_UINT32(1200, updated.jumpIndex);
+}
+
+void test_jump_plan_keeps_the_first_origin_while_peeking() {
+  // Reading A at 5000, jumped to B at 1200 (B had been at 777), read 60 words.
+  const ReturnPoint point = pointFor(5000, kBookB, 777, 1200);
+  ReturnPoint updated;
+
+  // Another keep from B: the origin stands and so does B's old place.
+  JumpPlan plan = planJump(point, jumpFrom(kBookB, 1260, kBookB, 9000, 1260, 1260), updated);
+  TEST_ASSERT_TRUE(plan.pointChanged);
+  TEST_ASSERT_FALSE(plan.restoreOldDestination);
+  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
+  TEST_ASSERT_EQUAL_STRING(kBookB, updated.destPath);
+  TEST_ASSERT_EQUAL_UINT32(777, updated.destIndex);
+  TEST_ASSERT_EQUAL_UINT32(9000, updated.jumpIndex);  // "near" now means near the new keep
+
+  // A keep from a third book: B gets its old place back first, C is recorded.
+  plan = planJump(point, jumpFrom(kBookB, 1260, kBookC, 300, 42, 1260), updated);
+  TEST_ASSERT_TRUE(plan.restoreOldDestination);
+  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
+  TEST_ASSERT_EQUAL_STRING(kBookC, updated.destPath);
+  TEST_ASSERT_EQUAL_UINT32(42, updated.destIndex);
+  TEST_ASSERT_EQUAL_UINT32(300, updated.jumpIndex);
+
+  // A keep from A itself: home again, at another spot. B gets its old place
+  // back, and what is left is a one-book point at A's own saved place.
+  plan = planJump(point, jumpFrom(kBookB, 1260, kBookA, 2500, 5000, 1260), updated);
+  TEST_ASSERT_TRUE(plan.restoreOldDestination);
+  TEST_ASSERT_TRUE(returnIsSameBook(updated));
+  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.destIndex);
+  TEST_ASSERT_EQUAL_UINT32(2500, updated.jumpIndex);
+
+  // The first jump stayed inside A (to word 1200), and the next keep is in B:
+  // A is put back to word 5000 before it is left, so its own saved place is
+  // the old place again.
+  const ReturnPoint inside = pointFor(5000, kBookA, 5000, 1200);
+  plan = planJump(inside, jumpFrom(kBookA, 1260, kBookB, 300, 777, 1260), updated);
+  TEST_ASSERT_TRUE(plan.restoreOldDestination);
+  TEST_ASSERT_EQUAL_STRING(kBookA, returnDestPath(inside));
+  TEST_ASSERT_EQUAL_UINT32(5000, returnDestIndex(inside));
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
+  TEST_ASSERT_EQUAL_STRING(kBookB, updated.destPath);
+  TEST_ASSERT_EQUAL_UINT32(777, updated.destIndex);
+  // ... and another keep inside A just moves the jump index.
+  plan = planJump(inside, jumpFrom(kBookA, 1260, kBookA, 3000, 1260, 1260), updated);
+  TEST_ASSERT_FALSE(plan.restoreOldDestination);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.destIndex);
+  TEST_ASSERT_EQUAL_UINT32(3000, updated.jumpIndex);
+}
+
+void test_jump_plan_starts_over_when_the_reader_has_moved_on() {
+  const ReturnPoint point = pointFor(5000, kBookB, 777, 1200);
+  ReturnPoint updated;
+
+  // Went home through the Books menu and read A on to 20000; B still sits at
+  // the keep. A keep from A: the place to come back to is 20000, not 5000,
+  // and B gets its old place back on the way.
+  JumpPlan plan = planJump(point, jumpFrom(kBookA, 20000, kBookA, 2500, 20000, 1200), updated);
+  TEST_ASSERT_TRUE(plan.restoreOldDestination);
+  TEST_ASSERT_TRUE(returnIsSameBook(updated));
+  TEST_ASSERT_EQUAL_UINT32(20000, updated.origIndex);
+  TEST_ASSERT_EQUAL_UINT32(2500, updated.jumpIndex);
+  TEST_ASSERT_EQUAL_UINT32(20000, planReturn(updated, 2500, 2500).steps[0].index);
+
+  // Same, but the keep is in B again: B's old place is still on record.
+  plan = planJump(point, jumpFrom(kBookA, 20000, kBookB, 9000, 1200, 1200), updated);
+  TEST_ASSERT_FALSE(plan.restoreOldDestination);
+  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
+  TEST_ASSERT_EQUAL_UINT32(20000, updated.origIndex);
+  TEST_ASSERT_EQUAL_UINT32(777, updated.destIndex);
+  TEST_ASSERT_EQUAL_UINT32(9000, updated.jumpIndex);
+
+  // Read B on for a week (to 46200), then a keep from C: B is the place to
+  // come back to and is NOT rewound to 777.
+  plan = planJump(point, jumpFrom(kBookB, 46200, kBookC, 300, 42, 46200), updated);
+  TEST_ASSERT_FALSE(plan.restoreOldDestination);
+  TEST_ASSERT_EQUAL_STRING(kBookB, updated.origPath);
+  TEST_ASSERT_EQUAL_UINT32(46200, updated.origIndex);
+  TEST_ASSERT_EQUAL_STRING(kBookC, updated.destPath);
+  TEST_ASSERT_EQUAL_UINT32(42, updated.destIndex);
+
+  // ... or another keep from B itself: one book, old place 46200.
+  plan = planJump(point, jumpFrom(kBookB, 46200, kBookB, 9000, 46200, 46200), updated);
+  TEST_ASSERT_FALSE(plan.restoreOldDestination);
+  TEST_ASSERT_TRUE(returnIsSameBook(updated));
+  TEST_ASSERT_EQUAL_STRING(kBookB, updated.origPath);
+  TEST_ASSERT_EQUAL_UINT32(46200, updated.origIndex);
+  TEST_ASSERT_EQUAL_UINT32(46200, updated.destIndex);
+
+  // Reading a third book C when the next keep is tapped: C is the origin. B,
+  // untouched at the keep, is put back; had it been read on, it is left.
+  plan = planJump(point, jumpFrom(kBookC, 60, kBookA, 2500, 5000, 1200), updated);
+  TEST_ASSERT_TRUE(plan.restoreOldDestination);
+  TEST_ASSERT_EQUAL_STRING(kBookC, updated.origPath);
+  TEST_ASSERT_EQUAL_UINT32(60, updated.origIndex);
+  TEST_ASSERT_EQUAL_STRING(kBookA, updated.destPath);
+  TEST_ASSERT_EQUAL_UINT32(5000, updated.destIndex);
+  plan = planJump(point, jumpFrom(kBookC, 60, kBookA, 2500, 5000, 46200), updated);
+  TEST_ASSERT_FALSE(plan.restoreOldDestination);
+
+  // One book, read on far past the keep, then another keep from it: the newer
+  // place (40000) replaces the stored 5000 instead of being lost to the jump.
+  const ReturnPoint inside = pointFor(5000, kBookA, 5000, 1200);
+  plan = planJump(inside, jumpFrom(kBookA, 40000, kBookA, 3000, 40000, 40000), updated);
+  TEST_ASSERT_FALSE(plan.restoreOldDestination);
+  TEST_ASSERT_EQUAL_UINT32(40000, updated.origIndex);
+  TEST_ASSERT_EQUAL_UINT32(40000, updated.destIndex);
+  TEST_ASSERT_EQUAL_UINT32(3000, updated.jumpIndex);
 }
 
 // ===========================================================================
@@ -1506,6 +2345,13 @@ void test_spec_constants() {
   TEST_ASSERT_EQUAL_INT(616, kCardTextWidthPx);
   const uint8_t scales[] = {60, 48, 38, 30};
   TEST_ASSERT_EQUAL_UINT8_ARRAY(scales, kCardScalePercents, 4);
+  // Not in the spec; added when the review found what they guard against.
+  TEST_ASSERT_EQUAL_UINT32(40, kKnockSettleMs);
+  TEST_ASSERT_EQUAL_UINT32(800, kSwapGraceMs);
+  TEST_ASSERT_EQUAL_UINT32(1000, kPauseToGestureMs);
+  TEST_ASSERT_EQUAL_UINT32(2000, kReturnNearWords);
+  TEST_ASSERT_TRUE(kKnockSettleMs < kKnockGapMinMs - kKnockMaxWidthMs);  // a knock is over before its partner
+  TEST_ASSERT_TRUE(kMaxMarkdownBytes >= kMaxLineBytes);
   // The trimmed sentence and its ellipses always fit the text field.
   TEST_ASSERT_TRUE(kMaxLineBytes > kMaxPathBytes + kMaxTitleBytes + kMaxChapterBytes + kMaxTextBytes + 32);
 }
@@ -1531,6 +2377,15 @@ int main(int, char **) {
   RUN_TEST(test_knock_needs_two_seconds_of_stillness);
   RUN_TEST(test_knock_refractory_and_stale_stream);
   RUN_TEST(test_knock_survives_one_sample_hole);
+  RUN_TEST(test_knock_accepts_a_rise_over_several_samples_and_a_ringing_decay);
+  RUN_TEST(test_knock_rejects_soft_long_and_lone_smeared_knocks);
+  RUN_TEST(test_knock_clear_refractory_keeps_stillness);
+
+  RUN_TEST(test_gestures_second_shake_soon_after_the_first_is_heard);
+  RUN_TEST(test_gestures_one_long_shake_is_one_keep);
+  RUN_TEST(test_gestures_swap_window_waits_for_a_shake_in_progress);
+  RUN_TEST(test_gestures_second_double_knock_is_heard);
+  RUN_TEST(test_elapsed_reads_a_later_stamp_as_not_yet);
 
   RUN_TEST(test_history_word_at_time);
   RUN_TEST(test_history_keeps_the_last_32_and_survives_millis_wrap);
@@ -1544,6 +2399,7 @@ int main(int, char **) {
   RUN_TEST(test_pick_time_rule_is_skipped_when_the_start_is_not_remembered);
   RUN_TEST(test_pick_scan_is_bounded_on_text_without_punctuation);
   RUN_TEST(test_pick_trims_overlong_sentences_around_the_anchor);
+  RUN_TEST(test_pick_gesture_after_lifting_the_thumb_follows_playback);
   RUN_TEST(test_sentence_before_is_the_swap_target);
 
   RUN_TEST(test_guard_arming);
@@ -1555,21 +2411,31 @@ int main(int, char **) {
   RUN_TEST(test_rest_gate_makes_one_long_shake_one_keep);
 
   RUN_TEST(test_sanitize_strips_tabs_newlines_and_controls);
+  RUN_TEST(test_sanitize_keeps_the_letters_stored_below_0x20);
+  RUN_TEST(test_storage_table_matches_the_reader);
   RUN_TEST(test_tsv_round_trip_with_tabs_and_newlines);
+  RUN_TEST(test_tsv_book_path_is_stored_byte_for_byte);
   RUN_TEST(test_tsv_clock_not_set_and_empty_chapter);
   RUN_TEST(test_tsv_encode_refuses_empty_text_and_small_buffers);
   RUN_TEST(test_tsv_parse_rejects_damaged_lines);
   RUN_TEST(test_line_reader_ignores_a_truncated_last_line);
   RUN_TEST(test_line_reader_chunks_crlf_long_lines_and_early_stop);
+  RUN_TEST(test_line_reader_flush_hands_out_a_last_line_without_newline);
+  RUN_TEST(test_markdown_is_utf8);
   RUN_TEST(test_markdown_block_and_header);
   RUN_TEST(test_quote_line_parsing);
   RUN_TEST(test_file_title_is_safe_for_fat);
   RUN_TEST(test_word_helpers);
+  RUN_TEST(test_kept_note_names_the_sentence);
   RUN_TEST(test_quote_builder_joins_trims_and_never_overflows);
 
+  RUN_TEST(test_return_near_jump_target);
   RUN_TEST(test_return_same_book_is_one_open);
   RUN_TEST(test_return_other_book_restores_destination_first);
-  RUN_TEST(test_jump_plan_never_overwrites_the_first_origin);
+  RUN_TEST(test_return_never_puts_an_old_place_over_a_newer_one);
+  RUN_TEST(test_jump_plan_first_jump_and_demo_text);
+  RUN_TEST(test_jump_plan_keeps_the_first_origin_while_peeking);
+  RUN_TEST(test_jump_plan_starts_over_when_the_reader_has_moved_on);
 
   RUN_TEST(test_card_layout_picks_the_largest_scale_that_fits);
   RUN_TEST(test_card_layout_cuts_what_cannot_fit);

@@ -11,5 +11,6 @@ constexpr const char *kPrefOrigPath = "ks_o_path";   // string: return point, bo
 constexpr const char *kPrefOrigIndex = "ks_o_idx";   // uint: and the word
 constexpr const char *kPrefDestPath = "ks_d_path";   // string: book the jump opened
 constexpr const char *kPrefDestIndex = "ks_d_idx";   // uint: its saved place before the jump
+constexpr const char *kPrefJumpIndex = "ks_j_idx";   // uint: the word the jump opened it at
 
 }  // namespace lab::keepsake

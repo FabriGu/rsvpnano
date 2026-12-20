@@ -12,6 +12,7 @@ struct KnockConfig {
   float standStillToleranceG = kStandStillToleranceG;
   float peakG = kKnockPeakG;
   uint32_t maxWidthMs = kKnockMaxWidthMs;
+  uint32_t settleMs = kKnockSettleMs;
   uint32_t gapMinMs = kKnockGapMinMs;
   uint32_t gapMaxMs = kKnockGapMaxMs;
   float quietG = kKnockQuietG;
@@ -26,11 +27,17 @@ struct KnockConfig {
 // stand or a desk), where a shake is not possible.
 //
 // The signal is the size of the accelerometer reading minus a slow gravity
-// estimate. A knock is a short burst: it rises above peakG and is back under
-// quietG within maxWidthMs. A double knock is two of them, gapMinMs to
-// gapMaxMs apart (start to start), with nothing else going on: quiet for
-// quietMs before the first, quiet between them, quiet for quietMs after the
-// second. One knock, three knocks, a shake, a set-down bump and anything that
+// estimate. A knock is a short burst: it starts at the first sample that is
+// not quiet (quietG), reaches peakG somewhere in the burst, and its last
+// non-quiet sample comes no more than maxWidthMs after its first. The
+// accelerometer's low-pass spreads a knock over several samples, so the rise
+// may take a few of them, and the ring-down may dip under quietG and come
+// back: the burst is over only once the level has stayed quiet for settleMs.
+//
+// A double knock is two bursts, gapMinMs to gapMaxMs apart (start to start),
+// with nothing else going on: quiet for quietMs before the first, quiet
+// between them, quiet for quietMs after the second. One knock, three knocks,
+// a burst that never reaches peakG, a shake, a set-down bump and anything that
 // happens while the bar is being moved (gravity not steady for standStillMs)
 // are not a double knock.
 class KnockDetector {
@@ -51,11 +58,18 @@ class KnockDetector {
   bool still() const { return still_; }
   float lastHighPassG() const { return lastHighPassG_; }
 
+  // A knock has been seen and the pair is not yet decided.
+  bool inProgress() const { return state_ != State::Idle; }
+  // Ends the dead time after a detection, so a second pair (the correction)
+  // can follow as soon as the bar is quiet again. Stillness is kept.
+  void clearRefractory();
+
  private:
   enum class State : uint8_t { Idle, FirstKnock, Between, SecondKnock, After };
 
   void restart(uint32_t tMs);
   void abandon();
+  void beginKnock(State state, uint32_t tMs, bool peak);
 
   KnockConfig config_;
   core::GravityFilter gravity_;
@@ -71,6 +85,7 @@ class KnockDetector {
   uint32_t firstStartMs_ = 0;
   uint32_t knockStartMs_ = 0;   // start of the knock in progress
   uint32_t lastActiveMs_ = 0;   // last sample that was not quiet
+  bool knockPeaked_ = false;    // the knock in progress has reached peakG
   uint32_t refractoryUntilMs_ = 0;
   uint32_t onsetMs_ = 0;
   float lastHighPassG_ = 0.0f;

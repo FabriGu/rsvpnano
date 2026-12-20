@@ -37,6 +37,21 @@ void KnockDetector::abandon() {
   quietRun_ = false;
 }
 
+void KnockDetector::clearRefractory() {
+  if (inRefractory_) {
+    inRefractory_ = false;
+    abandon();
+  }
+}
+
+// The first sample of a burst. It need not be the loudest one.
+void KnockDetector::beginKnock(State state, uint32_t tMs, bool peak) {
+  state_ = state;
+  knockStartMs_ = tMs;
+  lastActiveMs_ = tMs;
+  knockPeaked_ = peak;
+}
+
 bool KnockDetector::feed(float ax, float ay, float az, uint32_t tMs) {
   if (!hasSample_) {
     hasSample_ = true;
@@ -102,42 +117,48 @@ bool KnockDetector::feed(float ax, float ay, float az, uint32_t tMs) {
         }
         return false;
       }
-      if (peak && quietRun_ && wasStill && tMs - quietSinceMs_ >= config_.quietMs) {
-        state_ = State::FirstKnock;
+      if (quietRun_ && wasStill && tMs - quietSinceMs_ >= config_.quietMs) {
+        // Something broke a long enough quiet on a still bar. Whether it is a
+        // knock is decided when the burst is over.
         firstStartMs_ = tMs;
-        knockStartMs_ = tMs;
-        lastActiveMs_ = tMs;
+        beginKnock(State::FirstKnock, tMs, peak);
         return false;
       }
-      quietRun_ = false;  // movement that is not a clean first knock
+      quietRun_ = false;  // movement with no clean quiet before it
       return false;
 
     case State::FirstKnock:
     case State::SecondKnock:
       if (!quiet) {
         lastActiveMs_ = tMs;
+        knockPeaked_ = knockPeaked_ || peak;
         if (tMs - knockStartMs_ > config_.maxWidthMs) {
           abandon();  // too long to be a knock: a shake, a shove, being picked up
         }
+        return false;
+      }
+      if (tMs - lastActiveMs_ < config_.settleMs) {
+        return false;  // the ring-down may be passing through zero
+      }
+      if (!knockPeaked_) {
+        // Too soft to be a knock (a cup put down, a cable brushed). It has
+        // been quiet since it ended.
+        state_ = State::Idle;
+        quietRun_ = true;
+        quietSinceMs_ = lastActiveMs_;
         return false;
       }
       state_ = state_ == State::FirstKnock ? State::Between : State::After;
       return false;
 
     case State::Between:
-      if (peak) {
+      if (!quiet) {
         const uint32_t gapMs = tMs - firstStartMs_;
         if (gapMs < config_.gapMinMs || gapMs > config_.gapMaxMs) {
           abandon();
           return false;
         }
-        state_ = State::SecondKnock;
-        knockStartMs_ = tMs;
-        lastActiveMs_ = tMs;
-        return false;
-      }
-      if (!quiet) {
-        abandon();
+        beginKnock(State::SecondKnock, tMs, peak);
         return false;
       }
       if (tMs - firstStartMs_ > config_.gapMaxMs) {

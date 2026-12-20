@@ -65,11 +65,25 @@ KeepSpan sentenceAround(size_t anchor, size_t wordCount, EndsSentenceFn endsSent
 KeepSpan sentenceBefore(size_t start, size_t wordCount, EndsSentenceFn endsSentence, void *ctx);
 
 struct PickRequest {
-  bool playing = false;
+  bool playing = false;      // see gestureFollowsPlayback
   uint32_t onsetMs = 0;      // first threshold crossing of the shake or knock
   size_t currentIndex = 0;
   size_t wordCount = 0;
 };
+
+// Whether a gesture answers what was PLAYING, and from when.
+//
+// Usually that is simply "the reader is playing". But with hold-to-play the
+// natural move is to lift the thumb and then shake: by the time the shake is
+// recognised the reader has stopped, a word or two into the next sentence.
+// If playback stopped less than kPauseToGestureMs before the gesture began,
+// the gesture is still a reaction to what was playing, and lifting the thumb
+// was the start of it: `onsetMs` is moved back to the moment playback stopped.
+// Paused for longer than that, the reader is pointing at the word on screen.
+// So is a reader parked on the last word of a sentence (what "Pause mode:
+// Sentence" does): that sentence is the one on screen and the one meant.
+bool gestureFollowsPlayback(bool playingNow, bool hasPlayed, uint32_t lastPlayingMs,
+                            bool parkedAtSentenceEnd, uint32_t &onsetMs);
 
 // Which sentence a keep means.
 //

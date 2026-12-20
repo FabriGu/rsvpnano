@@ -33,8 +33,11 @@ constexpr core::ShakeConfig kShake = {
 // --- Double knock (bar on a stand or desk) ----------------------------------
 constexpr uint32_t kStandStillMs = 2000;        // gravity must have been steady this long
 constexpr float kStandStillToleranceG = 0.05f;  // about 3 degrees of drift
-constexpr float kKnockPeakG = 0.5f;             // high-passed level that starts a knock
-constexpr uint32_t kKnockMaxWidthMs = 60;       // a knock rings no longer than this
+constexpr float kKnockPeakG = 0.5f;             // high-passed level a knock must reach
+constexpr uint32_t kKnockMaxWidthMs = 60;       // first to last sample above the quiet level
+// The ring-down of a knock swings through zero. The knock is over only when
+// the level has stayed quiet this long, so a zero crossing does not end it.
+constexpr uint32_t kKnockSettleMs = 40;
 constexpr uint32_t kKnockGapMinMs = 150;        // first knock to second knock
 constexpr uint32_t kKnockGapMaxMs = 400;
 constexpr float kKnockQuietG = 0.12f;           // "nothing is happening" level
@@ -68,8 +71,16 @@ constexpr size_t kTrimWordsEachSide = 40;      // kept around the anchor of an o
 
 // --- Capture feedback --------------------------------------------------------
 constexpr uint32_t kNoteMs = 1200;             // footer note after a keep
+constexpr uint32_t kPausedNoteMs = 2500;       // paused: the note names the sentence, so it stays longer
 constexpr uint32_t kErrorNoteMs = 2500;        // footer note for something that went wrong
 constexpr uint32_t kSwapWindowMs = 3000;       // second shake swaps to the previous sentence
+// The pending keep is not written while a shake or knock is still forming at
+// the end of the window; this is the longest that can hold the write back.
+constexpr uint32_t kSwapGraceMs = 800;
+// A gesture made this soon after the reader stopped (thumb lifted, then the
+// shake) still answers what was playing, not the word it stopped on.
+constexpr uint32_t kPauseToGestureMs = 1000;
+constexpr size_t kKeptNoteMaxChars = 40;       // "KEPT: FIRST WORDS ..." in the reader footer
 constexpr uint32_t kSensorSilentMs = 3000;     // no samples this long: say so once
 
 // --- Storage -----------------------------------------------------------------
@@ -81,6 +92,8 @@ constexpr size_t kMaxChapterBytes = 96;
 constexpr size_t kMaxTextBytes = 1024;
 // epoch + path + title + chapter + index + percent + text + tabs + newline
 constexpr size_t kMaxLineBytes = 1600;
+// One Markdown block in UTF-8: every stored character can take two bytes.
+constexpr size_t kMaxMarkdownBytes = 2 * (kMaxTextBytes + kMaxTitleBytes + kMaxChapterBytes) + 64;
 constexpr size_t kMaxFileTitleChars = 48;      // "<this>.md"
 
 // --- Deck --------------------------------------------------------------------
@@ -92,6 +105,11 @@ constexpr size_t kCardMaxWords = 30;           // longer quotes are cut on the c
 constexpr uint32_t kDeleteHoldMs = 800;
 constexpr uint32_t kConfirmTimeoutMs = 6000;   // an unanswered delete prompt goes away
 constexpr uint32_t kCardMessageMs = 2500;
+// "RETURN TO MY PLACE" puts a book's old place back only while that book is
+// still within this many words of where the jump opened it. Further than that
+// the reader has read on, and the newer place is the one to keep. About five
+// minutes of reading: enough to re-read the passage around a keep.
+constexpr uint32_t kReturnNearWords = 2000;
 
 // --- Quotes standby face ------------------------------------------------------
 constexpr size_t kFaceMaxQuotes = 64;

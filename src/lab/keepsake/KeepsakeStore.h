@@ -31,12 +31,23 @@ class KeepsakeStore {
   StoreStatus append(const KeepRecord &record, bool storageReady);
   bool exportFailed() const { return exportFailed_; }
 
+  // A keep that failed while the reader was closing could not be reported on
+  // screen. The capture hook leaves the message here (a string literal) and
+  // whichever screen comes first, the reader or the deck, takes and shows it.
+  void noteUnreported(const char *message) { unreported_ = message; }
+  const char *takeUnreported() {
+    const char *message = unreported_;
+    unreported_ = nullptr;
+    return message;
+  }
+
   // Finds the keeps (newest kMaxKeepsakes) and the imported quotes. RAM holds
   // only where each line starts.
   StoreStatus load(bool storageReady);
   void unload();
 
-  // Cards: keeps newest first, then imported quotes in file order.
+  // Cards: keeps newest first, then imported quotes in file order. Imported
+  // quotes come back converted from UTF-8 to the reader's storage encoding.
   size_t count() const { return keepOffsets_.size() + importOffsets_.size(); }
   size_t keepCount() const { return keepOffsets_.size(); }
   bool isImported(size_t card) const { return card >= keepOffsets_.size(); }
@@ -60,7 +71,7 @@ class KeepsakeStore {
   bool ensureWork();
   void recoverIndex();
   bool scanFile(const char *path, uint32_t startOffset, LineReader::LineFn fn, void *ctx,
-                uint32_t *danglingBytes);
+                uint32_t *danglingBytes, bool lastLineNeedsNoNewline);
   bool indexEndsCleanly(bool &clean);
   bool rewriteIndexWithout(uint32_t skipOffset);
   bool appendMarkdown(const KeepRecord &record);
@@ -69,6 +80,7 @@ class KeepsakeStore {
   Work *work_ = nullptr;
   std::vector<uint32_t> keepOffsets_;    // oldest first, as in the file
   std::vector<uint32_t> importOffsets_;
+  const char *unreported_ = nullptr;
   bool exportFailed_ = false;
 };
 

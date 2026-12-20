@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "lab/core/ClockMath.h"
+#include "lab/keepsake/core/StorageText.h"
 
 namespace lab::keepsake {
 
@@ -15,10 +16,13 @@ constexpr size_t kSourceSeparatorLength = 4;
 constexpr size_t kTsvFieldCount = 7;
 constexpr size_t kDateBytes = 24;
 
-bool isControl(unsigned char c) { return c < 0x20 || c == 0x7F; }
-bool isContinuation(unsigned char c) { return (c & 0xC0) == 0x80; }
+// Tab, line breaks and the like. Not the letters the storage encoding keeps
+// below 0x20: dropping those would cut words and break the jump check.
+bool isControl(unsigned char c) { return (c < 0x20 && !isStorageLetterByte(c)) || c == 0x7F; }
 
-size_t sanitizeSpan(const char *in, size_t length, char *out, size_t outSize, bool *cut = nullptr);
+size_t sanitizeSpan(const char *in, size_t length, char *out, size_t outSize, bool *cut = nullptr,
+                    bool utf8 = false);
+size_t copyPathSpan(const char *in, size_t length, char *out, size_t outSize);
 
 // Bounded writer: remembers that it overflowed instead of writing past the end.
 class Out {
@@ -54,17 +58,26 @@ class Out {
     }
   }
   // A sanitised field. Unlike sanitizeField alone, running out of room is an
-  // overflow, not a silent cut.
-  void putField(const char *text) {
+  // overflow, not a silent cut. `utf8` converts from the storage encoding.
+  void putField(const char *text, bool utf8 = false) {
     bool cut = false;
     const size_t written =
-        sanitizeSpan(text, std::strlen(text), out_ + length_, size_ - length_, &cut);
+        sanitizeSpan(text, std::strlen(text), out_ + length_, size_ - length_, &cut, utf8);
     if (cut) {
       out_[length_] = '\0';
       overflow_ = true;
       return;
     }
     length_ += written;
+  }
+  // A book path, byte for byte, or nothing when it could not be parsed back.
+  void putPath(const char *path) {
+    const size_t length = std::strlen(path);
+    if (length + 1 > size_ - length_) {
+      overflow_ = true;
+      return;
+    }
+    length_ += copyPathSpan(path, length, out_ + length_, size_ - length_);
   }
 
   size_t length() const { return length_; }
@@ -97,8 +110,10 @@ bool parseUint(const char *text, size_t length, uint32_t &value) {
 }
 
 // sanitizeField over a span that is not NUL-terminated. `cutOut` reports
-// whether the text had to be shortened to fit.
-size_t sanitizeSpan(const char *in, size_t length, char *out, size_t outSize, bool *cutOut) {
+// whether the text had to be shortened to fit. With `utf8` each character is
+// written as UTF-8 instead of its storage byte.
+size_t sanitizeSpan(const char *in, size_t length, char *out, size_t outSize, bool *cutOut,
+                    bool utf8) {
   if (cutOut != nullptr) {
     *cutOut = false;
   }
@@ -118,27 +133,19 @@ size_t sanitizeSpan(const char *in, size_t length, char *out, size_t outSize, bo
       pendingSpace = written > 0;
       continue;
     }
-    const size_t needed = pendingSpace ? 2 : 1;
-    if (written + needed >= outSize) {
-      cut = true;
+    const size_t bytes = utf8 ? storageUtf8Length(c) : 1;
+    if (written + (pendingSpace ? 1 : 0) + bytes >= outSize) {
+      cut = true;  // a character is written whole or not at all
       break;
     }
     if (pendingSpace) {
       out[written++] = ' ';
       pendingSpace = false;
     }
-    out[written++] = static_cast<char>(c);
-  }
-  if (cut && i < length && isContinuation(static_cast<unsigned char>(in[i]))) {
-    // Stopped in the middle of a UTF-8 character: drop the part already copied.
-    while (written > 0 && isContinuation(static_cast<unsigned char>(out[written - 1]))) {
-      --written;
-    }
-    if (written > 0 && static_cast<unsigned char>(out[written - 1]) >= 0xC0) {
-      --written;
-    }
-    while (written > 0 && out[written - 1] == ' ') {
-      --written;
+    if (utf8) {
+      written += storageToUtf8(c, out + written);
+    } else {
+      out[written++] = static_cast<char>(c);
     }
   }
   if (cutOut != nullptr) {
@@ -146,6 +153,26 @@ size_t sanitizeSpan(const char *in, size_t length, char *out, size_t outSize, bo
   }
   out[written] = '\0';
   return written;
+}
+
+// A path span copied byte for byte, or "" when it must not be trusted.
+size_t copyPathSpan(const char *in, size_t length, char *out, size_t outSize) {
+  if (outSize == 0) {
+    return 0;
+  }
+  out[0] = '\0';
+  if (length >= outSize) {
+    return 0;  // a cut path would name a different file, or none
+  }
+  for (size_t i = 0; i < length; ++i) {
+    const unsigned char c = static_cast<unsigned char>(in[i]);
+    if (c < 0x20 || c == 0x7F) {
+      return 0;
+    }
+  }
+  std::memcpy(out, in, length);
+  out[length] = '\0';
+  return length;
 }
 
 // True when a span holds anything sanitizeSpan would keep.
@@ -191,6 +218,17 @@ size_t sanitizeField(const char *in, char *out, size_t outSize) {
   return sanitizeSpan(in, std::strlen(in), out, outSize);
 }
 
+size_t copyPath(const char *in, char *out, size_t outSize) {
+  if (out == nullptr || outSize == 0) {
+    return 0;
+  }
+  if (in == nullptr) {
+    out[0] = '\0';
+    return 0;
+  }
+  return copyPathSpan(in, std::strlen(in), out, outSize);
+}
+
 size_t encodeTsvLine(const KeepRecord &record, char *out, size_t outSize) {
   if (out == nullptr || outSize == 0) {
     return 0;
@@ -198,7 +236,7 @@ size_t encodeTsvLine(const KeepRecord &record, char *out, size_t outSize) {
   Out line(out, outSize);
   line.putUint(record.epoch);
   line.put('\t');
-  line.putField(record.bookPath);
+  line.putPath(record.bookPath);
   line.put('\t');
   line.putField(record.title);
   line.put('\t');
@@ -263,7 +301,7 @@ bool parseTsvLine(const char *line, size_t length, KeepRecord &out) {
   out.wordIndex = wordIndex;
   out.percent = static_cast<uint8_t>(percent);
   out.imported = false;
-  sanitizeSpan(fields[1], lengths[1], out.bookPath, sizeof(out.bookPath));
+  copyPathSpan(fields[1], lengths[1], out.bookPath, sizeof(out.bookPath));
   sanitizeSpan(fields[2], lengths[2], out.title, sizeof(out.title));
   sanitizeSpan(fields[3], lengths[3], out.chapter, sizeof(out.chapter));
   sanitizeSpan(fields[6], lengths[6], out.text, sizeof(out.text));
@@ -319,7 +357,7 @@ size_t encodeMarkdownHeader(const char *title, char *out, size_t outSize) {
   Out header(out, outSize);
   header.put("# ");
   const size_t titleStart = header.length();
-  header.putField(title == nullptr ? "" : title);
+  header.putField(title == nullptr ? "" : title, true);
   if (header.length() == titleStart) {
     header.put("Untitled");
   }
@@ -339,17 +377,17 @@ size_t encodeMarkdownBlock(const KeepRecord &record, int16_t tzOffsetMinutes, ch
   Out block(out, outSize);
   block.put("> ");
   const size_t textStart = block.length();
-  block.putField(record.text);
+  block.putField(record.text, true);
   const bool emptyText = block.length() == textStart;
   block.put("\n>\n> -- ");
   if (record.title[0] != '\0') {
     block.put('*');
-    block.putField(record.title);
+    block.putField(record.title, true);
     block.put("*, ");
   }
   if (record.chapter[0] != '\0') {
     const size_t chapterStart = block.length();
-    block.putField(record.chapter);
+    block.putField(record.chapter, true);
     if (block.length() > chapterStart) {
       block.put(", ");
     }
@@ -469,17 +507,51 @@ size_t tinyLabel(const char *in, char *out, size_t outSize) {
   size_t written = 0;
   for (const char *c = (in == nullptr ? "" : in); *c != '\0' && written + 1 < outSize; ++c) {
     const unsigned char byte = static_cast<unsigned char>(*c);
-    if (isContinuation(byte)) {
-      continue;
-    }
-    if (byte >= 0x80) {
-      out[written++] = '?';
+    if (byte >= 0x80 || isStorageLetterByte(byte)) {
+      out[written++] = '?';  // one byte is one character in the storage encoding
     } else {
       out[written++] = isControl(byte) ? ' ' : static_cast<char>(byte);
     }
   }
   out[written] = '\0';
   return written;
+}
+
+size_t keptNote(const char *prefix, const char *text, size_t maxChars, char *out, size_t outSize) {
+  if (out == nullptr || outSize == 0) {
+    return 0;
+  }
+  const size_t limit = maxChars < outSize - 1 ? maxChars : outSize - 1;
+  Out note(out, limit + 1);  // cannot write more than `limit` characters
+  note.put(prefix == nullptr ? "" : prefix);
+  const size_t prefixLength = note.length();
+  bool dropped = false;
+  for (const char *c = skipSpaces(text == nullptr ? "" : text); *c != '\0';) {
+    const char *end = skipWord(c);
+    const size_t wordLength = static_cast<size_t>(end - c);
+    const size_t separator = note.length() > prefixLength ? 1 : 0;
+    // Unless this is the last word, room is kept for the closing " ...".
+    const size_t reserve = *skipSpaces(end) == '\0' ? 0 : kEllipsisLength + 1;
+    if (note.length() + separator + wordLength + reserve > limit) {
+      dropped = true;
+      break;
+    }
+    if (separator != 0) {
+      note.put(' ');
+    }
+    for (const char *letter = c; letter < end; ++letter) {
+      const unsigned char byte = static_cast<unsigned char>(*letter);
+      note.put((byte >= 0x80 || isStorageLetterByte(byte)) ? '?' : static_cast<char>(byte));
+    }
+    c = skipSpaces(end);
+  }
+  if (dropped) {
+    if (note.length() > prefixLength) {
+      note.put(' ');
+    }
+    note.put(kEllipsis);  // does not fit after an over-long prefix: Out drops it
+  }
+  return note.length();
 }
 
 // ---------------------------------------------------------------------------
@@ -559,25 +631,37 @@ bool LineReader::feed(const char *data, size_t size, LineFn fn, void *ctx) {
       continue;
     }
 
-    const uint32_t offset = lineStart_;
-    const bool tooLong = overflow_;
-    size_t length = length_;
-    lineStart_ = position_;
-    length_ = 0;
-    overflow_ = false;
-    if (tooLong) {
-      ++skipped_;
-      continue;
-    }
-    if (length > 0 && buffer_[length - 1] == '\r') {
-      --length;
-    }
-    buffer_[length] = '\0';
-    if (fn != nullptr && !fn(ctx, offset, buffer_, length)) {
+    if (!emit(fn, ctx)) {
       return false;
     }
   }
   return true;
+}
+
+bool LineReader::flush(LineFn fn, void *ctx) {
+  if (position_ == lineStart_) {
+    return true;  // the file ended with a newline: nothing is waiting
+  }
+  return emit(fn, ctx);
+}
+
+// Hands out the line assembled so far and starts the next one.
+bool LineReader::emit(LineFn fn, void *ctx) {
+  const uint32_t offset = lineStart_;
+  const bool tooLong = overflow_;
+  size_t length = length_;
+  lineStart_ = position_;
+  length_ = 0;
+  overflow_ = false;
+  if (tooLong) {
+    ++skipped_;
+    return true;
+  }
+  if (length > 0 && buffer_[length - 1] == '\r') {
+    --length;
+  }
+  buffer_[length] = '\0';
+  return fn == nullptr || fn(ctx, offset, buffer_, length);
 }
 
 }  // namespace lab::keepsake
