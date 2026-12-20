@@ -96,17 +96,35 @@ inline void assertConsistent(const SandSim &sim) {
 }
 
 // "No grain in a dam cell": nothing may ENTER the dam. A grain that was under
-// the finger when it came down may stay where it is or leave, so any grain
-// found inside must be exactly where it was when the dam was last placed.
-inline void assertDamRespected(const SandSim &sim, const std::vector<uint32_t> &atPlacement) {
-  for (int i = 0; i < kGrainCount; ++i) {
-    const Grain &grain = sim.grain(i);
-    if (sim.damContains(grain.x, grain.y)) {
-      TEST_ASSERT_EQUAL_UINT32_MESSAGE(atPlacement[i], static_cast<uint32_t>(grain.x) * kRows + grain.y,
-                                       "a grain moved into (or inside) the dam");
+// the finger when it came down may stay, move inside the disc and leave, so
+// every grain found inside must have been inside at the previous check too.
+// Call place() whenever the dam is set or moved, check() after every step.
+struct DamWatch {
+  std::vector<uint8_t> inside = std::vector<uint8_t>(kGrainCount, 0);
+
+  int place(const SandSim &sim) {
+    int count = 0;
+    for (int i = 0; i < kGrainCount; ++i) {
+      inside[i] = sim.damContains(sim.grain(i).x, sim.grain(i).y) ? 1 : 0;
+      count += inside[i];
     }
+    return count;
   }
-}
+
+  // Returns how many grains are still under the dam.
+  int check(const SandSim &sim) {
+    int count = 0;
+    for (int i = 0; i < kGrainCount; ++i) {
+      const bool now = sim.damContains(sim.grain(i).x, sim.grain(i).y);
+      if (now) {
+        TEST_ASSERT_TRUE_MESSAGE(inside[i] != 0, "a grain moved into the dam");
+        ++count;
+      }
+      inside[i] = now ? 1 : 0;
+    }
+    return count;
+  }
+};
 
 inline SandPalette testPalette() {
   SandPalette palette;

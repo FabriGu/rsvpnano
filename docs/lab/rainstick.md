@@ -16,8 +16,8 @@ Framework contract and shared helpers: [../lab-modes.md](../lab-modes.md).
 | Input | What it does |
 |---|---|
 | Tilt along the bar | Pours. Below about 7 degrees (0.12 g) nothing moves. |
-| Shake | Scatters every grain up to 6 cells and plays thunder. |
-| Finger held over 0.3 s, or dragged over 20 px | A dam (7-cell disc) that sand cannot enter. It follows the finger and goes when you lift. |
+| Shake | Throws every grain up to 36 cells in a random direction, over other sand, and plays thunder. |
+| Finger held over 0.3 s, or dragged over 20 px | A dam (7-cell disc) that sand cannot enter. Sand already under the finger runs out. It follows the finger and goes when you lift. |
 | Quick tap, sand at rest for 0.5 s | Next material: CHIMES, RAIN, SEEDS. Saved in pref `rs_mat`. |
 | Tap while sand moves, edge swipes | Ignored. |
 | BOOT tap / PWR tap / BOOT hold | Lab list / main menu / standby (the Lab defaults; the mode consumes no button). |
@@ -63,8 +63,23 @@ allocates nothing: the mode lends the simulation its two heap blocks in
 - **Letting go.** Each grain has its own threshold between 0.12 g and 0.42 g.
   It rolls when the tilt is above it and rests again 0.03 g below it. Slight
   tilt = few loose grains = separate notes; from about 0.45 g everything moves.
-- **Dead zone.** Below `kRestG` nothing is loose, whatever its history. This
-  floor is what keeps an accelerometer offset from making sand creep.
+- **Trickle.** A loose grain buried behind resting ones cannot leave, so
+  thresholds alone give a dozen notes and then silence at a slight tilt.
+  Two small rules fix that. Face erosion: a resting grain with open space
+  downhill is knocked loose with a small chance per step that grows linearly
+  from zero at `kRestG` (`kErodeProbFullG`), and then rolls until resting sand
+  or the tube end stops it, so the pile keeps giving grains up for as long as
+  the bar is held. Lane drift: a rolling grain now and then steps diagonally
+  (`kLaneDriftPer128`), because pegs sit on every third row only and a grain
+  bumped off one would otherwise glide the rest of the bar in silence.
+- **Dead zone.** Below `kRestG` nothing is loose and nothing erodes, whatever
+  its history. This floor is what keeps an accelerometer offset from making
+  sand creep.
+- **Shake.** Each grain is thrown along one of eight directions to the
+  farthest free cell within a random reach of up to `kScatterCells`. It flies
+  over other grains; a wall, a peg, the tube end or the dam stops it.
+- **Dam.** Nothing moves into the disc. A grain that is under it when the
+  finger comes down keeps moving until it is out, and then cannot come back.
 - **Impacts.** A grain that has run at least 3 cells and meets a peg reports a
   `Peg` impact; one that has run at least 8 and is stopped by the tube end or
   by resting sand reports a `Pile` impact. At most 24 per step go to the
@@ -93,11 +108,13 @@ Simulation, `src/lab/rainstick/core/SandSim.h`:
 | `kRestHysteresisG` | 0.03 g | make a started trickle harder to stop |
 | `kGravityTauMs` | 80 ms | smooth a jittery pour (adds lag) |
 | `kMoveProbMin` / `kMoveProbMax` / `kMoveProbFullG` | 0.45 / 1.0 / 0.8 g | change grain speed at slight / steep tilt |
+| `kErodeProbFullG` | 0.0005 per step | get a busier trickle at slight tilt (lower it for sparser notes, 0 = off) |
+| `kLaneDriftPer128` | 8 (1 step in 16) | get more peg hits out of each grain |
 | `kMinRunCells`, `kPileRunCells` | 3, 8 | get fewer peg / landing sounds |
 | `kMaxImpactsPerStep` | 24 | send more impacts to the voices instead of the noise bed |
 | `kPegSpacingX`, `kPegSpacingY` | 8, 6 cells | thin the peg field |
 | `kGrainCount` | 2400 | more sand (6 bytes each) |
-| `kScatterCells`, `kDamRadiusCells` | 6, 7 | bigger shake, wider finger |
+| `kScatterCells`, `kDamRadiusCells` | 36, 7 | bigger shake, wider finger |
 | `kSimHz`, `kMaxStepsPerFrame` | 90, 6 | faster sand / more catch-up after a slow frame |
 
 Sound, `src/lab/rainstick/core/RainSynth.h` and the `kMaterials` table in
@@ -150,7 +167,10 @@ PLATFORMIO_CORE_DIR=/Users/fabrizioguccione/Projects/rsvpnano-wt/.platformio-cor
 
 They check conservation and exclusion over a 5000-step tilt / shake / dam
 trace, stillness at 0.10 g, the hysteresis ramp, pours in both directions,
-that 0.18 g loosens under a quarter of what 0.45 g does, determinism, the
+that 0.18 g loosens under a quarter of what 0.45 g does, that 0.18 to 0.22 g
+keeps striking pegs in every quarter of the bar for 40 s, that the peg-hit
+count ramps from 0.15 to 0.30 g without a jump, that sand under a dam drains,
+that one shake moves over a quarter of a packed pile, determinism, the
 column raster, and for the synth the 0.45 full-scale limit, audibility,
 silence within 400 ms, the chime scale, the noise bed and thunder.
 
@@ -186,9 +206,12 @@ Do Lab > Motion check first (see [../lab-modes.md](../lab-modes.md)), then:
    second and the screen must go to standby on the usual timer. If sand
    creeps, raise `kRestG` (0.02 g at a time). If it never sleeps, raise
    `kKeepAwakeTiltDeltaG`.
-6. **Slight tilt.** A few degrees past the dead zone gives separate notes, not
-   a hiss. If it jumps straight to a downpour, raise `kThresholdSpread` or
-   `kMinRunCells`.
+6. **Slight tilt.** A few degrees past the dead zone gives separate notes
+   that run the length of the bar and keep coming, not a hiss. Too busy:
+   lower `kErodeProbFullG`. Too sparse: raise it, or `kLaneDriftPer128`. If it
+   jumps straight to a downpour, raise `kThresholdSpread` or `kMinRunCells`.
+   (On the host: about 3 peg hits a second at 0.15 g, 17 at 0.18 g, 45 at
+   0.21 g, 285 at 0.24 g, averaged over the first 20 s.)
 7. **Loudness.** A steep pour must not rattle or crackle. If it does, lower
    the Lab volume, then `kOutputPeak`. If single chimes are too quiet, raise
    `kVoiceMixGain`.
@@ -210,6 +233,15 @@ Do Lab > Motion check first (see [../lab-modes.md](../lab-modes.md)), then:
   Without the floor, about 3 % of the sand would still be rolling at 0.10 g
   after any pour, which is exactly the flat-table creep the dead zone exists
   to prevent.
+- Three rules go beyond the original spec, all found in review on the host:
+  face erosion and lane drift (the spec's fixed thresholds alone jam the pile
+  below about 0.22 g and pour everything above 0.24 g), and the shake as a
+  throw of up to 36 cells (the spec's 6-cell random walk through free cells
+  moved 5 % of a packed pile). None has been seen on hardware.
+- Between about 0.21 and 0.24 g the pour still steepens quickly (about six
+  times the peg hits): that is where enough grains are loose by threshold to
+  form a connected path out of the pile. `kThresholdSpread` and `kFullG`
+  move it.
 - Sound follows the motion by about 100 ms (tilt filter, frame flush, audio
   buffering). It is a rainstick, not an instrument to play in time.
 - AVOID reading simulation state from the synth or adding I2C calls to

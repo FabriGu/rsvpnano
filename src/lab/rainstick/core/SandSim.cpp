@@ -14,8 +14,8 @@ uint8_t shadeFor(uint32_t id) {
   return static_cast<uint8_t>(kCellGrainFirst + ((id * 2246822519u) >> 16) % kGrainShades);
 }
 
-constexpr int8_t kWalkDx[8] = {1, 1, 0, -1, -1, -1, 0, 1};
-constexpr int8_t kWalkDy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+constexpr int8_t kThrowDx[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+constexpr int8_t kThrowDy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
 
 }  // namespace
 
@@ -142,6 +142,11 @@ void SandSim::step(float inputG) {
       kMoveProbMin + (kMoveProbMax - kMoveProbMin) * core::clampf(absG / kMoveProbFullG, 0.0f, 1.0f);
   const uint32_t moveBelow = static_cast<uint32_t>(moveProbability * 16777216.0f);  // of 2^24
 
+  // Face erosion: zero in the dead zone, kErodeProbFullG at kFullG.
+  const float erodeProbability =
+      deadZone ? 0.0f : kErodeProbFullG * core::clampf((absG - kRestG) / (kFullG - kRestG), 0.0f, 1.0f);
+  const uint32_t erodeBelow = static_cast<uint32_t>(erodeProbability * 16777216.0f);  // of 2^24
+
   // Alternate the update order so neither end of the array is favoured (and
   // so the impact cap does not always drop the same grains).
   const bool forward = (stepIndex_++ & 1u) == 0;
@@ -160,25 +165,48 @@ void SandSim::step(float inputG) {
       mobile = false;
       grain.flags = static_cast<uint8_t>(grain.flags & ~kGrainMobile);
     }
-    if (!mobile) {
+    const int nextX = static_cast<int>(grain.x) + dir;
+    const int y = grain.y;
+    // Rows 0 and kRows - 1 are solid, so y - 1 and y + 1 never leave the grid.
+    const bool underDam = damActive_ && damContains(grain.x, y);
+
+    bool rolling = mobile;
+    if (mobile) {
+      ++mobile_;
+      grain.flags = static_cast<uint8_t>(grain.flags & ~kGrainCarried);
+    } else if (deadZone) {
+      grain.flags = static_cast<uint8_t>(grain.flags & ~kGrainCarried);
+    } else if ((grain.flags & kGrainCarried) != 0) {
+      rolling = true;
+    } else if (erodeBelow != 0 && (rng_.next() >> 8) < erodeBelow &&
+               (canEnter(nextX, y, underDam) || canEnter(nextX, y - 1, underDam) ||
+                canEnter(nextX, y + 1, underDam))) {
+      // Knocked off the open face of the pile.
+      grain.flags |= kGrainCarried;
+      rolling = true;
+    }
+    if (!rolling) {
       grain.run = 0;
       *cell = static_cast<uint8_t>(*cell & ~kCellMovingBit);
       continue;
     }
-    ++mobile_;
 
     const uint32_t random = rng_.next();
     if ((random >> 8) >= moveBelow) {
       continue;  // slower this step; still rolling
     }
 
-    const int nextX = static_cast<int>(grain.x) + dir;
-    const int y = grain.y;
+    // Bit 0 picks the side tried first, bits 1..7 the lane drift; bits 8..31
+    // were the speed roll above.
+    const int first = (random & 1u) != 0 ? -1 : 1;
+    const bool drift = ((random >> 1) & 0x7Fu) < kLaneDriftPer128;
     int targetY = -1;
     bool stoppedHard = false;  // by the tube end or by resting sand
     if (nextX < 0 || nextX >= kCols) {
       stoppedHard = true;
-    } else if (isFree(nextX, y)) {
+    } else if (drift && canEnter(nextX, y + first, underDam)) {
+      targetY = y + first;
+    } else if (canEnter(nextX, y, underDam)) {
       targetY = y;
     } else {
       const uint8_t ahead = grid_[index(nextX, y)];
@@ -191,17 +219,19 @@ void SandSim::step(float inputG) {
       } else if (type >= kCellGrainFirst) {
         stoppedHard = (ahead & kCellMovingBit) == 0;
       }
-      const int first = (random & 1u) != 0 ? -1 : 1;
-      if (isFree(nextX, y + first)) {
+      if (canEnter(nextX, y + first, underDam)) {
         targetY = y + first;
-      } else if (isFree(nextX, y - first)) {
+      } else if (canEnter(nextX, y - first, underDam)) {
         targetY = y - first;
       }
     }
 
     if (targetY < 0) {
-      if (stoppedHard && grain.run >= kPileRunCells) {
-        emitImpact(grain, *cell, ImpactKind::Pile);
+      if (stoppedHard) {
+        if (grain.run >= kPileRunCells) {
+          emitImpact(grain, *cell, ImpactKind::Pile);
+        }
+        grain.flags = static_cast<uint8_t>(grain.flags & ~kGrainCarried);
       }
       grain.run = 0;
       *cell = static_cast<uint8_t>(*cell & ~kCellMovingBit);
@@ -227,30 +257,49 @@ int SandSim::scatter() {
   int displaced = 0;
   for (int i = 0; i < kGrainCount; ++i) {
     Grain &grain = grains_[i];
-    const int startX = grain.x;
-    const int startY = grain.y;
-    int x = startX;
-    int y = startY;
-    for (int hop = 0; hop < kScatterCells; ++hop) {
-      const uint32_t direction = rng_.next() >> 29;  // 0..7
-      const int nextX = x + kWalkDx[direction];
-      const int nextY = y + kWalkDy[direction];
-      // Rows 0 and kRows - 1 are solid, so nextY can never leave the grid.
-      if (!isFree(nextX, nextY)) {
-        continue;
+    const uint32_t random = rng_.next();
+    const uint32_t direction = random >> 29;  // 0..7
+    const int reach = 1 + static_cast<int>((random & 0xFFFFu) % static_cast<uint32_t>(kScatterCells));
+
+    // Fly over other grains and land on the farthest free cell within reach.
+    // A wall, a peg or the tube end stops the throw; so does the dam, except
+    // for a grain that starts under it and is still on its way out.
+    int x = grain.x;
+    int y = grain.y;
+    bool underDam = damActive_ && damContains(x, y);
+    int landX = -1;
+    int landY = -1;
+    for (int hop = 0; hop < reach; ++hop) {
+      x += kThrowDx[direction];
+      y += kThrowDy[direction];
+      // Rows 0 and kRows - 1 are solid, so y stops there before leaving the grid.
+      if (x < 0 || x >= kCols) {
+        break;
       }
-      uint8_t &from = grid_[index(x, y)];
-      grid_[index(nextX, nextY)] = static_cast<uint8_t>(from & ~kCellMovingBit);
-      from = kCellEmpty;
-      x = nextX;
-      y = nextY;
+      const uint8_t type = grid_[index(x, y)] & kCellTypeMask;
+      if (type == kCellSolid) {
+        break;
+      }
+      const bool inDam = damActive_ && damContains(x, y);
+      if (inDam && !underDam) {
+        break;
+      }
+      underDam = inDam;
+      if (type == kCellEmpty) {
+        landX = x;
+        landY = y;
+      }
     }
-    grain.x = static_cast<uint16_t>(x);
-    grain.y = static_cast<uint8_t>(y);
     grain.run = 0;
-    if (x != startX || y != startY) {
-      ++displaced;
+    if (landX < 0) {
+      continue;
     }
+    uint8_t &from = grid_[index(grain.x, grain.y)];
+    grid_[index(landX, landY)] = static_cast<uint8_t>(from & ~kCellMovingBit);
+    from = kCellEmpty;
+    grain.x = static_cast<uint16_t>(landX);
+    grain.y = static_cast<uint8_t>(landY);
+    ++displaced;
   }
   return displaced;
 }

@@ -41,7 +41,7 @@ void test_layout_matches_spec() {
 
 void test_conservation_and_exclusion_over_scripted_trace() {
   Bench bench;
-  std::vector<uint32_t> atPlacement = bench.positions();
+  DamWatch dam;
   uint32_t totalImpacts = 0;
 
   for (int step = 0; step < 5000; ++step) {
@@ -70,7 +70,7 @@ void test_conservation_and_exclusion_over_scripted_trace() {
       bench.sim.clearDam();
     }
     if (damTouched) {
-      atPlacement = bench.positions();
+      dam.place(bench.sim);
     }
 
     const bool shake = step == 350 || step == 1200 || step == 2500 || step == 3800 || step == 4999;
@@ -85,7 +85,7 @@ void test_conservation_and_exclusion_over_scripted_trace() {
       TEST_ASSERT_LESS_THAN_UINT16(kCols, bench.sim.impacts()[i].xCell);
     }
 
-    assertDamRespected(bench.sim, atPlacement);
+    dam.check(bench.sim);
     if (shake || damTouched || step % 7 == 0) {
       assertConsistent(bench.sim);
     }
@@ -103,10 +103,11 @@ void test_dam_holds_sand_back() {
   Bench bench;
   const int damX = 60;
   bench.sim.setDam(damX, 43);
-  const std::vector<uint32_t> atPlacement = bench.positions();
+  DamWatch dam;
+  TEST_ASSERT_EQUAL_INT(0, dam.place(bench.sim));
   for (int step = 0; step < 1500; ++step) {
     bench.sim.step(0.5f);
-    assertDamRespected(bench.sim, atPlacement);
+    dam.check(bench.sim);
   }
   int inside = 0;
   int passed = 0;
@@ -133,24 +134,38 @@ void test_dam_holds_sand_back() {
     TEST_ASSERT_GREATER_OR_EQUAL_INT(kFarStartX, bench.sim.grain(i).x);
   }
 
-  // A finger that comes down ON sand: those grains may leave, none may enter.
+  // A finger that comes down ON sand: those grains leave (all of them, not
+  // only the outer ring), none may enter.
   Bench covered;
   covered.sim.setDam(20, 43);
-  const std::vector<uint32_t> underFinger = covered.positions();
-  int before = 0;
-  for (int i = 0; i < kGrainCount; ++i) {
-    before += covered.sim.damContains(covered.sim.grain(i).x, covered.sim.grain(i).y) ? 1 : 0;
-  }
+  DamWatch under;
+  const int before = under.place(covered.sim);
   TEST_ASSERT_GREATER_THAN_INT(50, before);
+  int after = before;
   for (int step = 0; step < 600; ++step) {
     covered.sim.step(0.5f);
-    assertDamRespected(covered.sim, underFinger);
+    after = under.check(covered.sim);
   }
-  int after = 0;
-  for (int i = 0; i < kGrainCount; ++i) {
-    after += covered.sim.damContains(covered.sim.grain(i).x, covered.sim.grain(i).y) ? 1 : 0;
+  TEST_ASSERT_EQUAL_INT_MESSAGE(0, after, "sand stayed frozen under the finger");
+  assertConsistent(covered.sim);
+
+  // The same on a settled pile at the far end, pouring back: the clump under
+  // the finger drains with the rest. A shake cannot throw sand under it.
+  Bench far;
+  far.run(0.6f, 2500);
+  far.run(0.0f, 100);
+  far.sim.setDam(305, 43);
+  DamWatch farWatch;
+  TEST_ASSERT_GREATER_THAN_INT(50, farWatch.place(far.sim));
+  far.sim.scatter();
+  farWatch.check(far.sim);
+  int left = 0;
+  for (int step = 0; step < 900; ++step) {
+    far.sim.step(-0.6f);
+    left = farWatch.check(far.sim);
   }
-  TEST_ASSERT_LESS_THAN_INT(before, after);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(0, left, "sand stayed frozen under the finger at the far end");
+  assertConsistent(far.sim);
 }
 
 void test_stillness_below_the_dead_zone() {
@@ -371,25 +386,130 @@ void test_peg_hits_spread_along_the_bar() {
   }
 }
 
-void test_scatter_moves_sand_and_keeps_it_legal() {
-  Bench bench;
-  const std::vector<uint32_t> before = bench.positions();
-  const int displaced = bench.sim.scatter();
-  TEST_ASSERT_GREATER_THAN_INT(20, displaced);  // only the open face of the pile can move
-  assertConsistent(bench.sim);
-  const std::vector<uint32_t> after = bench.positions();
-  int changed = 0;
-  for (int i = 0; i < kGrainCount; ++i) {
-    if (before[i] == after[i]) {
-      continue;
+struct PegTally {
+  uint32_t total = 0;
+  uint32_t perQuarter[4] = {};  // quarters of the bar in pour order
+  uint32_t lateHalf = 0;        // hits in the second half of the run
+};
+
+// Peg hits (including those over the per-step cap in the total) while the
+// sand is held at one tilt.
+PegTally pourAndCount(Bench &bench, float g, int steps) {
+  PegTally tally;
+  for (int step = 0; step < steps; ++step) {
+    bench.sim.step(g);
+    uint32_t hits = bench.sim.impactOverflow();
+    for (int i = 0; i < bench.sim.impactCount(); ++i) {
+      const Impact &impact = bench.sim.impacts()[i];
+      if (impact.kind != ImpactKind::Peg) {
+        continue;
+      }
+      ++hits;
+      const int along = g > 0.0f ? impact.xCell : kCols - 1 - impact.xCell;
+      ++tally.perQuarter[along * 4 / kCols];
     }
-    ++changed;
-    const int dx = static_cast<int>(after[i] / kRows) - static_cast<int>(before[i] / kRows);
-    const int dy = static_cast<int>(after[i] % kRows) - static_cast<int>(before[i] % kRows);
-    TEST_ASSERT_LESS_OR_EQUAL_INT(kScatterCells, std::abs(dx));
-    TEST_ASSERT_LESS_OR_EQUAL_INT(kScatterCells, std::abs(dy));
+    tally.total += hits;
+    if (step >= steps / 2) {
+      tally.lateHalf += hits;
+    }
   }
-  TEST_ASSERT_EQUAL_INT(displaced, changed);
+  return tally;
+}
+
+void test_slight_tilt_keeps_playing_along_the_bar() {
+  // Slight tilt = a few separate notes that run the length of the bar and do
+  // not dry up: a lone grain keeps meeting pegs (lane drift) and the pile
+  // keeps giving grains up (face erosion). 40 s at each tilt, from the
+  // initial packing and from a settled pile poured the other way.
+  const int steps = 40 * kSimHz;
+  for (float g : {0.18f, 0.20f, 0.22f}) {
+    for (bool settledFirst : {false, true}) {
+      Bench bench;
+      if (settledFirst) {
+        bench.run(0.6f, 2500);
+        bench.run(0.0f, 100);
+      }
+      const PegTally tally = pourAndCount(bench, settledFirst ? -g : g, steps);
+      char message[160];
+      std::snprintf(message, sizeof(message), "%.2f g %s: %u peg hits in 40 s, per quarter %u %u %u %u, second half %u",
+                    static_cast<double>(g), settledFirst ? "pouring back" : "first pour",
+                    static_cast<unsigned>(tally.total), static_cast<unsigned>(tally.perQuarter[0]),
+                    static_cast<unsigned>(tally.perQuarter[1]), static_cast<unsigned>(tally.perQuarter[2]),
+                    static_cast<unsigned>(tally.perQuarter[3]), static_cast<unsigned>(tally.lateHalf));
+      TEST_MESSAGE(message);
+      for (uint32_t quarter : tally.perQuarter) {
+        TEST_ASSERT_GREATER_THAN_UINT32_MESSAGE(20, quarter, "a quarter of the bar is silent at slight tilt");
+      }
+      TEST_ASSERT_GREATER_THAN_UINT32_MESSAGE(40, tally.lateHalf, "the trickle dried up while the bar was held");
+      assertConsistent(bench.sim);
+    }
+  }
+  // Separate notes, not a hiss: well under one peg hit per step at 0.18 g.
+  Bench slight;
+  TEST_ASSERT_LESS_THAN_UINT32(static_cast<uint32_t>(steps) / 2, pourAndCount(slight, 0.18f, steps).total);
+}
+
+void test_pour_ramps_with_tilt() {
+  // No cliff between a trickle and a downpour: over 20 s the peg-hit count
+  // grows with every 0.03 g of tilt and never by more than kMaxRampRatio.
+  constexpr uint32_t kMaxRampRatio = 10;
+  const float tilts[] = {0.15f, 0.18f, 0.21f, 0.24f, 0.27f, 0.30f};
+  uint32_t previous = 0;
+  char message[160];
+  size_t used = 0;
+  for (float g : tilts) {
+    Bench bench;
+    const uint32_t hits = pourAndCount(bench, g, 20 * kSimHz).total;
+    used += static_cast<size_t>(std::snprintf(message + used, sizeof(message) - used, " %.2f g: %u", static_cast<double>(g),
+                                              static_cast<unsigned>(hits)));
+    TEST_ASSERT_GREATER_THAN_UINT32_MESSAGE(previous, hits, "more tilt did not give more peg hits");
+    if (previous > 0) {
+      TEST_ASSERT_LESS_THAN_UINT32_MESSAGE(previous * kMaxRampRatio, hits, "the pour jumps instead of ramping");
+    }
+    previous = hits;
+  }
+  TEST_MESSAGE(message);
+}
+
+void test_scatter_moves_sand_and_keeps_it_legal() {
+  // The sand is nearly always a packed pile at one end, so a shake has to
+  // throw grains out of the pile, not only loosen its face.
+  for (bool settledFirst : {false, true}) {
+    Bench bench;
+    if (settledFirst) {
+      bench.run(0.6f, 2500);
+      bench.run(0.0f, 100);
+    }
+    const std::vector<uint32_t> before = bench.positions();
+    const int displaced = bench.sim.scatter();
+    char message[96];
+    std::snprintf(message, sizeof(message), "one shake of a %s pile moves %d of %d grains",
+                  settledFirst ? "settled" : "freshly packed", displaced, kGrainCount);
+    TEST_MESSAGE(message);
+    TEST_ASSERT_GREATER_THAN_INT_MESSAGE(kGrainCount / 4, displaced, "a shake barely moves a packed pile");
+    assertConsistent(bench.sim);
+    const std::vector<uint32_t> after = bench.positions();
+    int changed = 0;
+    int farThrows = 0;
+    for (int i = 0; i < kGrainCount; ++i) {
+      if (before[i] == after[i]) {
+        continue;
+      }
+      ++changed;
+      const int dx = static_cast<int>(after[i] / kRows) - static_cast<int>(before[i] / kRows);
+      const int dy = static_cast<int>(after[i] % kRows) - static_cast<int>(before[i] % kRows);
+      TEST_ASSERT_LESS_OR_EQUAL_INT(kScatterCells, std::abs(dx));
+      TEST_ASSERT_LESS_OR_EQUAL_INT(kScatterCells, std::abs(dy));
+      // A throw is a straight line along one of the eight directions.
+      TEST_ASSERT_TRUE(dx == 0 || dy == 0 || std::abs(dx) == std::abs(dy));
+      farThrows += std::abs(dx) > kScatterCells / 3 || std::abs(dy) > kScatterCells / 3 ? 1 : 0;
+    }
+    TEST_ASSERT_EQUAL_INT(displaced, changed);
+    TEST_ASSERT_GREATER_THAN_INT_MESSAGE(kGrainCount / 20, farThrows, "no grain was thrown far");
+    // A shake moves sand; it does not make it roll.
+    bench.run(0.0f, 5);
+    TEST_ASSERT_EQUAL_INT(0, bench.sim.movedLastStep());
+  }
 
   // Loose sand in the open scatters widely.
   Bench loose;
@@ -567,6 +687,8 @@ void runSandTests() {
   RUN_TEST(test_intensity_follows_tilt);
   RUN_TEST(test_impacts_are_peg_and_pile_hits);
   RUN_TEST(test_peg_hits_spread_along_the_bar);
+  RUN_TEST(test_slight_tilt_keeps_playing_along_the_bar);
+  RUN_TEST(test_pour_ramps_with_tilt);
   RUN_TEST(test_scatter_moves_sand_and_keeps_it_legal);
   RUN_TEST(test_determinism);
   RUN_TEST(test_detached_sim_is_inert);

@@ -51,6 +51,20 @@ constexpr float kMoveProbMin = 0.45f;
 constexpr float kMoveProbMax = 1.0f;
 constexpr float kMoveProbFullG = 0.8f;  // tilt at which kMoveProbMax is reached
 
+// Lane drift: of 128 steps, how many times a rolling grain tries a diagonal
+// before going straight. Pegs sit on every third row only, so without this a
+// lone grain is bumped off its first peg into a peg-free row and glides the
+// rest of the bar in silence. Raise it for more notes per grain.
+constexpr uint32_t kLaneDriftPer128 = 8;
+
+// Face erosion: the chance per step, at kFullG, that a resting grain with open
+// space downhill is knocked loose whatever its own threshold (it then rolls
+// until resting sand or the tube end stops it). Scales linearly down to zero
+// at kRestG. This is what keeps a slight tilt trickling instead of stopping
+// once the few loose grains on the pile face have left. Lower it for a
+// sparser trickle; 0 turns it off.
+constexpr float kErodeProbFullG = 0.0005f;
+
 // --- Impacts ---------------------------------------------------------------
 constexpr int kMinRunCells = 3;          // shortest run that makes a peg sound
 constexpr int kPileRunCells = 8;         // shortest run that makes a landing sound
@@ -59,7 +73,7 @@ constexpr int kImpactEnergyBase = 48;    // energy of the shortest audible run
 constexpr int kImpactEnergyPerRunCell = 6;
 
 // --- Interaction -----------------------------------------------------------
-constexpr int kScatterCells = 6;    // random-walk length of one shake
+constexpr int kScatterCells = 36;   // longest throw of one shake
 constexpr int kDamRadiusCells = 7;  // finger dam
 
 // --- Cell encoding (one byte per cell) --------------------------------------
@@ -82,8 +96,9 @@ struct Grain {
   uint8_t flags = 0;
 };
 
-constexpr uint8_t kGrainMobile = 0x01;
+constexpr uint8_t kGrainMobile = 0x01;   // loose by its own threshold
 constexpr uint8_t kGrainFlash = 0x02;
+constexpr uint8_t kGrainCarried = 0x04;  // eroded off the pile face: rolls until stopped hard
 
 // Fixed-rate stepping from real elapsed milliseconds: how many simulation
 // steps a main-loop pass owes. Catch-up is capped, and whatever is beyond the
@@ -136,11 +151,14 @@ class SandSim {
   // low-pass is in here.
   void step(float inputG);
 
-  // A shake: every grain random-walks up to kScatterCells free cells. Returns
-  // how many grains ended up somewhere else.
+  // A shake: every grain is thrown in a random direction, over other grains,
+  // to the farthest free cell within a random reach of up to kScatterCells.
+  // Walls, pegs and the dam stop a throw. Returns how many grains ended up
+  // somewhere else.
   int scatter();
 
-  // Finger dam: a disc no grain may enter. Grains already under it may leave.
+  // Finger dam: a disc no grain may enter. Grains already under it may leave
+  // (they keep moving inside the disc until they are out).
   void setDam(int cellX, int cellY);
   void clearDam();
   bool damActive() const { return damActive_; }
@@ -160,7 +178,7 @@ class SandSim {
   int impactCount() const { return impactCount_; }
   uint32_t impactOverflow() const { return impactOverflow_; }  // impacts beyond the cap
   int movedLastStep() const { return moved_; }
-  int mobileCount() const { return mobile_; }  // grains loose enough to roll
+  int mobileCount() const { return mobile_; }  // grains loose by their own threshold (eroded ones not counted)
   float gravity() const { return gravity_.value(); }  // the smoothed tilt, in g
 
   // Removes every impact flash. True when there was one (the caller owes the
@@ -178,9 +196,14 @@ class SandSim {
 
  private:
   static size_t index(int x, int y) { return static_cast<size_t>(x) * kRows + static_cast<size_t>(y); }
-  bool isFree(int x, int y) const {
-    return x >= 0 && x < kCols && (grid_[index(x, y)] & kCellTypeMask) == kCellEmpty &&
-           !damContains(x, y);
+  // In range and empty; the dam is not considered.
+  bool isOpen(int x, int y) const {
+    return x >= 0 && x < kCols && (grid_[index(x, y)] & kCellTypeMask) == kCellEmpty;
+  }
+  // A cell a grain may move into. The dam only stops grains that are outside
+  // it: underDam says the grain's own cell is inside the disc.
+  bool canEnter(int x, int y, bool underDam) const {
+    return isOpen(x, y) && (underDam || !damContains(x, y));
   }
   void emitImpact(Grain &grain, uint8_t &cell, ImpactKind kind);
 
