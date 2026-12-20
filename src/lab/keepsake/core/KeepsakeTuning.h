@@ -1,0 +1,105 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "lab/core/ShakeDetector.h"
+
+// Every number Keepsakes can be tuned with, in one place. None of it has run on
+// hardware yet: docs/lab/keepsake.md lists the tuning pass and which constant
+// each step changes.
+namespace lab::keepsake {
+
+// --- Arming -----------------------------------------------------------------
+// Paused capture stays armed this long after the last button or touch. A keep
+// is not an input, so a device paused in a bag goes deaf after 10 s.
+constexpr uint32_t kPausedArmMs = 10000;
+
+// --- Shake ------------------------------------------------------------------
+// A deliberate 4-6 Hz shake: four alternating swings above 1.2 g with 50-140 ms
+// between them. Brisk walking (2.5 Hz) and jogging (3 Hz) swing too slowly and
+// fail the gap test however hard the steps land.
+constexpr core::ShakeConfig kShake = {
+    1.2f,  // peakG
+    4,     // crossings
+    50,    // minGapMs
+    140,   // maxGapMs
+    600,   // windowMs
+    1500,  // refractoryMs
+    500,   // gravityTauMs
+    0.0f,  // suspectG (unused)
+};
+
+// --- Double knock (bar on a stand or desk) ----------------------------------
+constexpr uint32_t kStandStillMs = 2000;        // gravity must have been steady this long
+constexpr float kStandStillToleranceG = 0.05f;  // about 3 degrees of drift
+constexpr float kKnockPeakG = 0.5f;             // high-passed level that starts a knock
+constexpr uint32_t kKnockMaxWidthMs = 60;       // a knock rings no longer than this
+constexpr uint32_t kKnockGapMinMs = 150;        // first knock to second knock
+constexpr uint32_t kKnockGapMaxMs = 400;
+constexpr float kKnockQuietG = 0.12f;           // "nothing is happening" level
+constexpr uint32_t kKnockQuietMs = 200;         // quiet needed before and after the pair
+constexpr uint32_t kKnockGravityTauMs = 500;
+constexpr float kKnockGravityClampG = 0.2f;     // a knock may not drag "down" with it
+constexpr uint32_t kKnockRefractoryMs = 1500;
+constexpr uint32_t kKnockStaleGapMs = 500;      // sample hole that voids the filter state
+// A tap on the glass (double tap locks play) is also two knocks. A knock pair
+// only counts when no button or touch arrived from this long before its first
+// knock until it was recognised.
+constexpr uint32_t kKnockInputGuardMs = 300;
+
+// --- Burst and duplicate rules ----------------------------------------------
+constexpr size_t kBurstMaxKeeps = 3;           // keeps allowed inside the window
+constexpr uint32_t kBurstWindowMs = 60000;
+constexpr uint32_t kBurstLockoutMs = 60000;    // further keeps are dropped this long
+constexpr size_t kDuplicateMemory = 4;         // recent keeps checked for "ALREADY KEPT"
+// After a keep the bar must come to rest before another gesture counts, so one
+// long shake is one keep and not a keep plus a swap.
+constexpr float kRestLevelG = 0.6f;            // high-passed level that still counts as shaking
+constexpr uint32_t kRestMs = 300;              // this long under it is "at rest"
+
+// --- Sentence choice ---------------------------------------------------------
+constexpr size_t kWordHistorySize = 32;        // (time, word) pairs remembered
+constexpr uint32_t kKeepReactionMs = 350;      // hand lags the eye by about this
+constexpr size_t kNewSentenceGraceWords = 3;   // this early in a sentence means the last one
+constexpr uint32_t kNewSentenceGraceMs = 600;
+constexpr size_t kMaxSentenceScanWords = 80;   // words examined each way, never more
+constexpr size_t kTrimWordsEachSide = 40;      // kept around the anchor of an overlong sentence
+
+// --- Capture feedback --------------------------------------------------------
+constexpr uint32_t kNoteMs = 1200;             // footer note after a keep
+constexpr uint32_t kErrorNoteMs = 2500;        // footer note for something that went wrong
+constexpr uint32_t kSwapWindowMs = 3000;       // second shake swaps to the previous sentence
+constexpr uint32_t kSensorSilentMs = 3000;     // no samples this long: say so once
+
+// --- Storage -----------------------------------------------------------------
+constexpr size_t kMaxKeepsakes = 500;          // line offsets held in RAM (newest win)
+constexpr size_t kMaxImportedQuotes = 200;     // lines taken from quotes.txt
+constexpr size_t kMaxPathBytes = 256;
+constexpr size_t kMaxTitleBytes = 128;
+constexpr size_t kMaxChapterBytes = 96;
+constexpr size_t kMaxTextBytes = 1024;
+// epoch + path + title + chapter + index + percent + text + tabs + newline
+constexpr size_t kMaxLineBytes = 1600;
+constexpr size_t kMaxFileTitleChars = 48;      // "<this>.md"
+
+// --- Deck --------------------------------------------------------------------
+constexpr uint8_t kCardScalePercents[] = {60, 48, 38, 30};  // largest that fits wins
+constexpr size_t kCardScaleCount = sizeof(kCardScalePercents) / sizeof(kCardScalePercents[0]);
+constexpr size_t kCardMaxLines = 3;
+constexpr int kCardTextWidthPx = 616;
+constexpr size_t kCardMaxWords = 30;           // longer quotes are cut on the card only
+constexpr uint32_t kDeleteHoldMs = 800;
+constexpr uint32_t kConfirmTimeoutMs = 6000;   // an unanswered delete prompt goes away
+constexpr uint32_t kCardMessageMs = 2500;
+
+// --- Quotes standby face ------------------------------------------------------
+constexpr size_t kFaceMaxQuotes = 64;
+constexpr size_t kFaceMaxWords = 25;
+constexpr uint32_t kQuoteDwellMs = 300000;     // five minutes per quote
+constexpr uint8_t kFaceTextAlpha = 120;        // of 255, blended toward the background
+constexpr uint8_t kFaceSourceAlpha = 72;
+constexpr int kFaceShiftXPx = 12;              // random offset per quote, each way
+constexpr int kFaceShiftYPx = 6;
+
+}  // namespace lab::keepsake
