@@ -1,0 +1,40 @@
+#include "lab/pager/core/ChimeLimiter.h"
+
+namespace lab::pager {
+
+void ChimeLimiter::reset() { *this = ChimeLimiter{}; }
+
+ChimeDecision ChimeLimiter::onMessage(bool urgent, uint32_t nowMs) {
+  ChimeDecision decision;
+  if (urgent) {
+    if (!hasUrgentChimed_ || nowMs - lastUrgentChimeMs_ >= kUrgentChimeMinGapMs) {
+      decision.chime = true;
+      hasUrgentChimed_ = true;
+      lastUrgentChimeMs_ = nowMs;
+    }
+    return decision;
+  }
+
+  // With this message, the burst would be the last kBurstCount arrivals. Its
+  // first one is kBurstCount - 1 back from here, which in a ring of
+  // kBurstCount is the slot after the write position. If that one is still
+  // inside the window, this message completes (or continues) a burst.
+  if (arrivalCount_ >= kBurstCount - 1) {
+    const size_t firstOfBurst = (arrivalHead_ + 1) % kBurstCount;
+    decision.burst = nowMs - arrivals_[firstOfBurst] <= kBurstWindowMs;
+  }
+  arrivals_[arrivalHead_] = nowMs;
+  arrivalHead_ = (arrivalHead_ + 1) % kBurstCount;
+  if (arrivalCount_ < kBurstCount) {
+    ++arrivalCount_;
+  }
+
+  if (!hasChimed_ || nowMs - lastChimeMs_ >= kChimeMinGapMs) {
+    decision.chime = true;
+    hasChimed_ = true;
+    lastChimeMs_ = nowMs;
+  }
+  return decision;
+}
+
+}  // namespace lab::pager
