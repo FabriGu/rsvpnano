@@ -24,13 +24,16 @@ Setup screen (swipe to move, tap to change):
 
 | Row | Does |
 |---|---|
-| PAINT | arms. The row also says which way to sweep, as the camera sees it |
+| PAINT | arms. The row also says which way to sweep, as the camera sees it ("camera view") |
 | Text | opens the keyboard; up to 24 characters, upper case |
 | Source | Text, Book line (first 24 characters of the current sentence), Rainbow, Comet, Test card |
 | Pace | Gyro, Timed 3 s, Timed 6 s |
 | Advanced | Slit (16 or 48 px), Sweep (70 or 90 degrees), Colour (white or rainbow by column), Mirror, Flip top end, Grip inset |
 | Back | to the Lab list |
 | last row | status: the last pass (`LAST SWEEP 2.1 S  58 DEG  71/71 COLS`), a problem, or a hint |
+
+A row acts on a quick tap only. A finger that rests on the glass and then
+lifts does nothing, because the bar is held by its screen.
 
 **BOOT on the setup screen arms**, the same as tapping PAINT: the screen faces
 the camera while you paint, and BOOT is on the side facing you. This is the one
@@ -41,17 +44,27 @@ as usual.
 Once armed the screen is black and stays black; follow the sound:
 
 1. Three short beeps one second apart, each with a dim red flash of the slit
-   (so it also works with no speaker). **Hold the bar still and upright for the
-   last second**: the gyro is zeroed and "up" is measured here.
+   (so it also works with no speaker). **Hold the bar steady and upright for
+   the last second**: the gyro is zeroed and "up" is measured here. A normal
+   hand-held hold is meant to be enough; the bar must not be on its way
+   somewhere.
 2. One higher, longer note: ready. Open the shutter.
    - Gyro pace: painting starts when you start sweeping, and follows your hand.
    - Timed pace: painting starts on the note and runs for 3 or 6 seconds.
 3. Two lower notes: done.
 
-Then hold still for a second and it is ready again without a touch. Gyro pace
-goes straight back to "ready" and only a sweep in the **same direction as the
-first one** starts a pass, so carrying the bar back does not paint. Timed pace
-counts down again; after 10 passes in a row it returns to setup.
+A **low buzz** instead means the run stopped on a problem and the bar is back
+on its setup screen: turn it round and read the last row.
+
+After a pass it is ready again without a touch. Gyro pace: hold steady for a
+second and it goes straight back to "ready" (the higher note); only a sweep in
+the **same direction as the first one** starts a pass, so carrying the bar back
+does not paint. If it is not held steady within 15 s it buzzes and returns to
+setup. Timed pace waits a second and counts down again, gyro or no gyro; after
+10 passes in a row it returns to setup.
+
+"Ready" lasts 15 s from its note. Twitches that are too small to be a sweep do
+not paint and do not extend it.
 
 While armed, touch is ignored (your hand is on the glass) and BOOT or PWR
 stops and returns to setup. BOOT hold does nothing, so a tight grip cannot
@@ -66,12 +79,14 @@ hand sweep), and with no working gyro everything is timed
 
 | On the status row | Means |
 |---|---|
-| `HOLD STILL - COULD NOT ZERO THE GYRO` | the bar never stayed still for 0.6 s within 3 s of the countdown ending. Brace it against something for the last beep. If it keeps happening on a steady hand, raise `kBiasMaxSpreadDps` |
-| `NO SWEEP FOR 15 S - BACK TO SETUP` | ready, but nothing moved faster than 20 degrees per second |
-| `MOTION SENSOR STOPPED - TRY AGAIN` | no gyro reading for half a second; see `[lab-imu]` on serial |
-| `GYRO UNAVAILABLE - TIMED ONLY` | the gyro did not start; timed pace still works. Check Lab > Motion check |
+| `HOLD STILL - COULD NOT ZERO THE GYRO` | (with a buzz) the bar never stayed steady for 0.6 s within 3 s of the countdown ending. The serial line `[lab-brush] bias not captured: spread ... drift ...` says by how much: if a steady hand keeps failing, raise `kBiasMaxSpreadDps` (spread) or `kBiasMaxDriftDps` (drift) |
+| `NO SWEEP FOR 15 S - BACK TO SETUP` | ready, but no sweep started within 15 s (nothing faster than 20 degrees per second, or only twitches) |
+| `NOT HELD STILL FOR 15 S - BACK TO SETUP` | (with a buzz) gyro pace, after a pass: the bar was never steady for a second, so there was no repeat take |
+| `MOTION SENSOR STOPPED - TRY AGAIN` | (with a buzz) no gyro reading for half a second; see `[lab-imu]` on serial |
+| `GYRO UNAVAILABLE - TIMED ONLY` | the gyro did not start; timed pace still works. Every PAINT tries the gyro again. Check Lab > Motion check |
 | `NO BOOK LINE - OPEN A BOOK FIRST` | the reader has no sentence to offer |
-| `... COLS - SLOWER` | fewer than 90% of the columns were shown: the sweep outran 60 columns per second |
+| `... COLS - SLOWER` | the sweep went over columns it could not show (fewer than 90% of them): it outran 60 columns per second |
+| `... COLS - WIDER` | every column it went over was shown, but the sweep stopped short of the set angle (see `DEG`): sweep further, or set Advanced > Sweep to what your arm does |
 | `SETTING NOT SAVED - STORAGE ERROR` | the change applies until power off only |
 | Back row: `no speaker: watch red flashes` | the Lab audio path did not start |
 
@@ -100,8 +115,13 @@ rolls to the low end.
    - the whole text leans or smears in the sweep direction, more when you move
      faster: change `kLatencyMs` (the time from reading the gyro to light
      leaving the panel).
-   - `COLS` short of the total: sweep slower, use fewer letters, or check the
-     `flush` time in the serial line below.
+   - `COLS` short of the total with `- SLOWER`: sweep slower, use fewer
+     letters, or check the `flush` time in the serial line below. With
+     `- WIDER` the speed was fine and the sweep was short.
+   - `HOLD STILL` on a hand-held bar: the stillness limits are estimates
+     (sensor noise plus hand tremor), not measurements. Watch the gyro rate in
+     Lab > Motion check while holding the bar the way you paint, and set
+     `kBiasMaxSpreadDps` above the swing you see.
 3. After each pass the serial log has one line, the only output while armed:
    `[lab-brush] pass 1: done 1560 ms 70 deg 71/71 cols dir +1 flush 3400 us imu 108 Hz`.
    `flush` is the slowest slit redraw of the pass (it sets the real column
@@ -120,10 +140,13 @@ All in `src/lab/lightbrush/core/LightBrushTuning.h`.
 | `kDirLatchDeg` | 3 | angle after which the direction is fixed |
 | `kStallRateDps`, `kStallMs`, `kStallMinProgress` | 5, 600, 0.30 | a stopped sweep (under 3 degrees of movement in 600 ms) ends the pass; before 30% it is a false start and the bar stays ready |
 | `kBacktrackToleranceDeg` | 0.5 | how far the angle may wobble back before the slit goes dark |
-| `kBiasWindowMs`, `kBiasMaxSpreadDps`, `kBiasRetryMs` | 600, 1.5, 3000 | how still the bar must be to zero the gyro |
+| `kBiasWindowMs`, `kBiasRetryMs` | 600, 3000 | how long the bar must be steady to zero the gyro, and how long it gets to manage it |
+| `kBiasMaxSpreadDps` | 6 | steady: no gyro axis may swing more than this (max - min) in the window. Tremor has to fit under it |
+| `kBiasMaxDriftDps` | 1 | steady: no axis' average may shift more than this between the two halves of the window (a bar still settling). Also the largest bias error let through |
 | `kMaxColumnsPerSec` | 60 | redraw cap; the measured redraw time also limits it |
 | `kMaxSampleGapMs` | 50 | a longer gap between gyro samples is not integrated |
 | `kArmTimeoutMs`, `kRearmStillMs`, `kTimedMaxPasses` | 15000, 1000, 10 | waiting and repeat behaviour |
+| `kErrorHz`, `kErrorNoteMs`, `kCueTailMs` | 220, 400, 100 | the failure buzz; how long the speaker is left on after the last cue so its end is not cut |
 | `kSlitThinPx`, `kSlitMidPx`, `kGripInsetPx`, `kUprightMinG` | 16, 48, 120, 0.5 | geometry |
 
 ## How it works

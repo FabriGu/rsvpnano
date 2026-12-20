@@ -17,21 +17,19 @@ String statusLine(const String &notice, bool hasStats, const SweepStats &stats) 
     std::snprintf(line, sizeof(line), "LAST SWEEP %u.%u S  TIMED  %d/%d COLS", tenths / 10, tenths % 10,
                   stats.columnsShown, stats.columns);
   } else {
-    // Fewer columns than the picture has: the sweep outran the display.
-    const bool tooFast = static_cast<float>(stats.columnsShown) < kGoodCoverage * static_cast<float>(stats.columns);
+    // Kept short: the longest line (two-digit seconds, 120 columns) still has
+    // to fit the row's 49 characters.
+    const SweepHint hint = sweepHint(stats);
     std::snprintf(line, sizeof(line), "LAST SWEEP %u.%u S  %d DEG  %d/%d COLS%s", tenths / 10, tenths % 10,
                   static_cast<int>(stats.sweptDeg + 0.5f), stats.columnsShown, stats.columns,
-                  tooFast ? " - SLOWER" : "");
+                  hint == SweepHint::Slower ? " - SLOWER" : (hint == SweepHint::Wider ? " - WIDER" : ""));
   }
   return line;
 }
 
 std::vector<String> mainRows(const Settings &settings, const SetupView &view) {
   std::vector<String> items;
-  // Only the latched direction paints, so the text reads the right way round
-  // for one sweep direction; Mirror is for the other.
-  items.push_back(settings.mirror ? "PAINT - sweep right to left as the camera sees it"
-                                  : "PAINT - sweep left to right as the camera sees it");
+  items.push_back(settings.mirror ? kPaintRowRightToLeft : kPaintRowLeftToRight);
   items.push_back(String("Text: ") + settings.text);
 
   String source = String("Source: ") + sourceLabel(settings.source);

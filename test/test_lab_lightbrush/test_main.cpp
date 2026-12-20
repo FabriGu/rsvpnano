@@ -477,13 +477,16 @@ void test_stillness_window_refuses_motion_and_holes() {
   }
   TEST_ASSERT_FALSE(window.still());
 
-  // A slow turn is not stillness, however long it lasts.
+  // A turn that is still speeding up is not stillness, however long it lasts
+  // and however gentle: its mean is not a bias. The spread alone would let
+  // this one through; the drift between the two halves does not.
   window.reset(kBiasWindowMs);
   for (uint32_t tMs = 0; tMs <= 1500; tMs += 9) {
     window.feed(0.0f, 0.004f * static_cast<float>(tMs), 0.0f, tMs);
   }
   TEST_ASSERT_FALSE(window.still());
-  TEST_ASSERT_TRUE(window.spreadDps() > kBiasMaxSpreadDps);
+  TEST_ASSERT_TRUE(window.spreadDps() < kBiasMaxSpreadDps);
+  TEST_ASSERT_TRUE(window.driftDps() > kBiasMaxDriftDps);
 
   // Settling down afterwards is accepted once the motion has left the window.
   for (uint32_t tMs = 1509; tMs <= 2300; tMs += 9) {
@@ -504,6 +507,50 @@ void test_stillness_window_refuses_motion_and_holes() {
   }
   TEST_ASSERT_TRUE(window.still());
   TEST_ASSERT_TRUE(window.count() < StillnessWindow::kCapacity);
+}
+
+void test_hand_held_tremor_still_yields_a_bias() {
+  // A free hand: 9 Hz tremor of +/-2 dps on every axis, on top of sensor noise
+  // and a real bias. The bar is not motionless, but its mean is the bias.
+  const Vec3 bias{3.0f, -1.5f, 0.8f};
+  lab::core::Rng rng(0x51E1u);
+  StillnessWindow window;
+  window.reset(kBiasWindowMs);
+  int stillChecks = 0;
+  for (uint32_t tMs = 0; tMs <= 3000; tMs += 9) {
+    const float phase = 6.2831853f * 9.0f * static_cast<float>(tMs) / 1000.0f;
+    window.feed(bias.x + 2.0f * std::sin(phase) + 0.4f * rng.bipolar(),
+                bias.y + 2.0f * std::sin(phase + 1.0f) + 0.4f * rng.bipolar(),
+                bias.z + 2.0f * std::sin(phase + 2.0f) + 0.4f * rng.bipolar(), tMs);
+    if (tMs < kBiasWindowMs || !window.still()) {
+      continue;
+    }
+    ++stillChecks;
+    const Vec3 mean = window.mean();
+    TEST_ASSERT_FLOAT_WITHIN(0.4f, bias.x, mean.x);
+    TEST_ASSERT_FLOAT_WITHIN(0.4f, bias.y, mean.y);
+    TEST_ASSERT_FLOAT_WITHIN(0.4f, bias.z, mean.z);
+  }
+  // Accepted on most loops, so the countdown's last 600 ms is enough.
+  TEST_ASSERT_TRUE(stillChecks > 200);
+  TEST_ASSERT_TRUE(window.spreadDps() > 1.5f);  // the limit this replaced
+
+  // Waving the bar about is still refused.
+  window.reset(kBiasWindowMs);
+  for (uint32_t tMs = 0; tMs <= 1200; tMs += 9) {
+    const float phase = 6.2831853f * 3.0f * static_cast<float>(tMs) / 1000.0f;
+    window.feed(0.0f, 8.0f * std::sin(phase), 0.0f, tMs);
+    TEST_ASSERT_FALSE(window.still());
+  }
+
+  // So is a bar that is still coming to rest: 6 dps decaying to nothing has a
+  // small spread but a mean that is not the bias.
+  window.reset(kBiasWindowMs);
+  for (uint32_t tMs = 0; tMs <= 600; tMs += 9) {
+    window.feed(5.5f - 5.5f * static_cast<float>(tMs) / 600.0f, 0.0f, 0.0f, tMs);
+  }
+  TEST_ASSERT_TRUE(window.spreadDps() <= kBiasMaxSpreadDps);
+  TEST_ASSERT_FALSE(window.still());
 }
 
 void test_mount_rotation_does_not_change_yaw() {
@@ -572,10 +619,56 @@ void test_stall_ends_the_pass_and_reports_coverage() {
   TEST_ASSERT_EQUAL_INT(kHelloColumns, result.stats.columns);
   TEST_ASSERT_EQUAL_INT(static_cast<int>(result.lit.size()), result.stats.columnsShown);
   TEST_ASSERT_FLOAT_WITHIN(3.0f, 36.0f, result.stats.sweptDeg);
-  // Stopped at 1.05 s, declared 600-670 ms later (600 ms after the last 3
-  // degrees of movement); painting began at about 0.25 s.
-  TEST_ASSERT_UINT32_WITHIN(80, 1430, result.stats.durationMs);
+  // Painting began at about 0.25 s and the bar stopped at 1.05 s. The 600 ms
+  // it then took to call that a stall is not part of the sweep.
+  TEST_ASSERT_UINT32_WITHIN(40, 800, result.stats.durationMs);
+  TEST_ASSERT_TRUE(result.sampleUs.back() / 1000 >= 1050 + kStallMs - 80);
   TEST_ASSERT_FALSE(result.slitLit.back());
+
+  // Every column the sweep went over was shown: the advice is to sweep
+  // further, not slower.
+  TEST_ASSERT_EQUAL_INT(result.stats.columnsShown, result.stats.columnsPassed);
+  TEST_ASSERT_EQUAL(SweepHint::Wider, sweepHint(result.stats));
+}
+
+void test_hint_tells_a_short_sweep_from_a_fast_one() {
+  // A full, unhurried sweep needs no advice.
+  const SimResult good = simulate(steady(45.0f), paramsFor(kTwelveCharColumns));
+  TEST_ASSERT_EQUAL(SweepState::Completed, good.state);
+  TEST_ASSERT_EQUAL_INT(kTwelveCharColumns, good.stats.columnsPassed);
+  TEST_ASSERT_EQUAL(SweepHint::None, sweepHint(good.stats));
+
+  // 70 degrees in under half a second: the display cannot show 71 columns.
+  const SimResult fast = simulate(steady(180.0f), paramsFor(kTwelveCharColumns));
+  TEST_ASSERT_EQUAL(SweepState::Completed, fast.state);
+  TEST_ASSERT_EQUAL_INT(kTwelveCharColumns, fast.stats.columnsPassed);
+  TEST_ASSERT_TRUE(fast.stats.columnsShown < kTwelveCharColumns * 9 / 10);
+  TEST_ASSERT_EQUAL(SweepHint::Slower, sweepHint(fast.stats));
+
+  // 50 of the 70 degrees at a comfortable 40 dps, then a stop.
+  const RateFn shortProfile = [](float t) { return (t < 0.2f || t > 1.45f) ? 0.0f : 40.0f; };
+  const SimResult shortSweep = simulate(shortProfile, paramsFor(kTwelveCharColumns));
+  TEST_ASSERT_EQUAL(SweepState::Stalled, shortSweep.state);
+  TEST_ASSERT_FLOAT_WITHIN(3.0f, 50.0f, shortSweep.stats.sweptDeg);
+  TEST_ASSERT_TRUE(shortSweep.stats.columnsPassed < kTwelveCharColumns * 9 / 10);
+  TEST_ASSERT_EQUAL_INT(shortSweep.stats.columnsPassed, shortSweep.stats.columnsShown);
+  TEST_ASSERT_EQUAL(SweepHint::Wider, sweepHint(shortSweep.stats));
+
+  // Short AND skipping columns: speed is the thing to fix first.
+  const RateFn shortFast = [](float t) { return (t < 0.2f || t > 0.45f) ? 0.0f : 180.0f; };
+  const SimResult both = simulate(shortFast, paramsFor(kTwelveCharColumns));
+  TEST_ASSERT_EQUAL(SweepState::Stalled, both.state);
+  TEST_ASSERT_EQUAL(SweepHint::Slower, sweepHint(both.stats));
+
+  // Nothing painted, nothing to say; and the clock paces a timed pass.
+  const SimResult none = simulate([](float) { return 0.0f; }, paramsFor(kTwelveCharColumns));
+  TEST_ASSERT_EQUAL_INT(0, none.stats.columnsPassed);
+  SweepStats timed;
+  timed.timed = true;
+  timed.columns = 143;
+  timed.columnsPassed = 143;
+  timed.columnsShown = 100;
+  TEST_ASSERT_EQUAL(SweepHint::None, sweepHint(timed));
 }
 
 void test_no_sweep_times_out() {
@@ -602,6 +695,57 @@ void test_twitch_is_a_false_start_not_a_pass() {
   const SimResult ignored = simulate(blip, paramsFor(kHelloColumns));
   TEST_ASSERT_FALSE(ignored.started);
   TEST_ASSERT_EQUAL(SweepState::TimedOut, ignored.state);
+}
+
+void test_false_starts_do_not_extend_the_arm_timeout() {
+  // READY at t = 0. A twitch every 5 s is a false start each time; the mode
+  // then waits again from the ORIGINAL ready time, so the bar still gives up
+  // 15 s after READY instead of staying armed for as long as it is jolted.
+  const uint32_t readyUs = 1000;
+  const uint32_t stepUs = 9000;
+  SweepTracker tracker;
+  tracker.beginGyro(paramsFor(kHelloColumns), Vec3{}, kWorldDown, readyUs);
+  int falseStarts = 0;
+  uint32_t tUs = readyUs;
+  for (; tUs < readyUs + 40u * 1000000u; tUs += stepUs) {
+    const uint32_t sinceReadyMs = (tUs - readyUs) / 1000;
+    const bool twitch = sinceReadyMs % 5000 >= 4000 && sinceReadyMs % 5000 < 4150;
+    tracker.feedGyro(0.0f, 0.0f, twitch ? 40.0f : 0.0f, tUs);
+    tracker.tick(tUs);
+    if (tracker.state() == SweepState::FalseStart) {
+      ++falseStarts;
+      tracker.beginGyro(paramsFor(kHelloColumns), Vec3{}, kWorldDown, readyUs);  // what the mode does
+      continue;
+    }
+    if (tracker.finished()) {
+      break;
+    }
+  }
+  TEST_ASSERT_EQUAL(SweepState::TimedOut, tracker.state());
+  TEST_ASSERT_EQUAL_INT(3, falseStarts);  // at 4, 9 and 14 s
+  // The third false start is called at about 14.75 s; the timeout follows at
+  // 15 s, not at 29.75 s.
+  TEST_ASSERT_UINT32_WITHIN(50, kArmTimeoutMs, (tUs - readyUs) / 1000);
+
+  // A real sweep after a false start still paints from column 0.
+  SweepTracker again;
+  again.beginGyro(paramsFor(kHelloColumns), Vec3{}, kWorldDown, readyUs);
+  for (tUs = readyUs; !again.finished(); tUs += stepUs) {
+    again.feedGyro(0.0f, 0.0f, (tUs - readyUs) / 1000 < 150 ? 40.0f : 0.0f, tUs);
+    again.tick(tUs);
+  }
+  TEST_ASSERT_EQUAL(SweepState::FalseStart, again.state());
+  again.beginGyro(paramsFor(kHelloColumns), Vec3{}, kWorldDown, readyUs);
+  TEST_ASSERT_TRUE(again.waiting());
+  TEST_ASSERT_EQUAL_INT(0, again.stats().columnsPassed);
+  const uint32_t resumeUs = tUs;
+  for (; !again.finished() && tUs < resumeUs + 5000000u; tUs += stepUs) {
+    again.feedGyro(0.0f, 0.0f, 45.0f, tUs);
+    again.tick(tUs);
+    again.noteShown(again.command());
+  }
+  TEST_ASSERT_EQUAL(SweepState::Completed, again.state());
+  TEST_ASSERT_EQUAL_INT(kHelloColumns, again.stats().columnsPassed);
 }
 
 void test_repeat_take_ignores_the_return_swing() {
@@ -996,11 +1140,14 @@ int main(int, char **) {
   RUN_TEST(test_lead_keeps_columns_where_the_light_lands);
   RUN_TEST(test_constant_bias_produces_no_column_advance_while_still);
   RUN_TEST(test_stillness_window_refuses_motion_and_holes);
+  RUN_TEST(test_hand_held_tremor_still_yields_a_bias);
   RUN_TEST(test_mount_rotation_does_not_change_yaw);
   RUN_TEST(test_long_sample_gap_is_skipped_not_integrated);
   RUN_TEST(test_stall_ends_the_pass_and_reports_coverage);
+  RUN_TEST(test_hint_tells_a_short_sweep_from_a_fast_one);
   RUN_TEST(test_no_sweep_times_out);
   RUN_TEST(test_twitch_is_a_false_start_not_a_pass);
+  RUN_TEST(test_false_starts_do_not_extend_the_arm_timeout);
   RUN_TEST(test_repeat_take_ignores_the_return_swing);
   RUN_TEST(test_timed_pace_walks_the_columns);
   RUN_TEST(test_column_pacer_caps_rate_and_follows_flush_time);

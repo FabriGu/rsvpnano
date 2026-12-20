@@ -18,9 +18,10 @@ constexpr float kLeadSeconds = kLatencyMs / 1000.0f;
 // StillnessWindow
 // ---------------------------------------------------------------------------
 
-void StillnessWindow::reset(uint32_t windowMs, float maxSpreadDps) {
+void StillnessWindow::reset(uint32_t windowMs, float maxSpreadDps, float maxDriftDps) {
   windowMs_ = windowMs;
   maxSpreadDps_ = maxSpreadDps;
+  maxDriftDps_ = maxDriftDps;
   head_ = 0;
   count_ = 0;
 }
@@ -75,7 +76,34 @@ bool StillnessWindow::still() const {
   if (spanMs < needMs && count_ < kCapacity) {
     return false;
   }
-  return spreadDps() <= maxSpreadDps_;
+  return spreadDps() <= maxSpreadDps_ && driftDps() <= maxDriftDps_;
+}
+
+float StillnessWindow::driftDps() const {
+  const int half = count_ / 2;
+  if (half == 0) {
+    return 0.0f;
+  }
+  // Samples arrive evenly enough (a hole restarts the window) that halving by
+  // count halves the time.
+  float older[3] = {0.0f, 0.0f, 0.0f};
+  float newer[3] = {0.0f, 0.0f, 0.0f};
+  for (int i = 0; i < half; ++i) {
+    const Entry &a = entry(i);
+    const Entry &b = entry(count_ - half + i);
+    older[0] += a.gx;
+    older[1] += a.gy;
+    older[2] += a.gz;
+    newer[0] += b.gx;
+    newer[1] += b.gy;
+    newer[2] += b.gz;
+  }
+  float drift = 0.0f;
+  for (int axis = 0; axis < 3; ++axis) {
+    const float delta = std::fabs(newer[axis] - older[axis]) / static_cast<float>(half);
+    drift = delta > drift ? delta : drift;
+  }
+  return drift;
 }
 
 Vec3 StillnessWindow::mean() const {
@@ -102,7 +130,7 @@ void SweepTracker::resetPass(const SweepParams &params, uint32_t nowUs) {
   params_.columns = params.columns < 1 ? 1 : (params.columns > kMaxStripColumns ? kMaxStripColumns : params.columns);
   params_.sweepDeg = clampSweepDeg(params.sweepDeg);
   params_.requiredDirection = params.requiredDirection > 0 ? 1 : (params.requiredDirection < 0 ? -1 : 0);
-  beginUs_ = startUs_ = endUs_ = nowUs;
+  beginUs_ = startUs_ = endUs_ = lastAdvanceUs_ = nowUs;
   lastSampleUs_ = 0;
   hasSample_ = false;
   candidateActive_ = false;
@@ -119,8 +147,8 @@ void SweepTracker::resetPass(const SweepParams &params, uint32_t nowUs) {
 }
 
 void SweepTracker::beginGyro(const SweepParams &params, const Vec3 &biasDps, const Vec3 &gravityUnit,
-                             uint32_t nowUs) {
-  resetPass(params, nowUs);
+                             uint32_t readyUs) {
+  resetPass(params, readyUs);
   timed_ = false;
   durationUs_ = 0;
   bias_ = biasDps;
@@ -137,7 +165,7 @@ void SweepTracker::beginTimed(const SweepParams &params, uint32_t durationMs, ui
 
 void SweepTracker::startPainting(uint32_t tUs, float rate) {
   state_ = SweepState::Painting;
-  startUs_ = tUs;
+  startUs_ = lastAdvanceUs_ = tUs;
   yaw_ = 0.0f;  // this instant is angle zero
   // The lead puts the column where the bar will be when the light reaches the
   // lens. Taking the same lead off as the origin keeps column 0 from being
@@ -206,6 +234,7 @@ void SweepTracker::feedGyro(float gx, float gy, float gz, uint32_t tUs) {
   }
   if (used_ > maxUsed_) {
     maxUsed_ = used_;
+    lastAdvanceUs_ = tUs;
   }
   // The picture only ever moves forward. A small dip is wobble in the lead and
   // holds the furthest column; a real step back goes dark until the bar is
@@ -223,7 +252,8 @@ void SweepTracker::feedGyro(float gx, float gy, float gz, uint32_t tUs) {
     stallMarkYaw_ = yaw_;
     stallMarkUs_ = tUs;
   } else if (tUs - stallMarkUs_ >= kStallMs * kUsPerMs) {
-    finish(progress() >= kStallMinProgress ? SweepState::Stalled : SweepState::FalseStart, tUs);
+    // The sweep ended when the bar last moved forward, not now.
+    finish(progress() >= kStallMinProgress ? SweepState::Stalled : SweepState::FalseStart, lastAdvanceUs_);
   }
 }
 
@@ -248,7 +278,7 @@ void SweepTracker::tick(uint32_t nowUs) {
     return;
   }
   if (elapsedUs >= kMaxPaintMs * kUsPerMs) {
-    finish(progress() >= kStallMinProgress ? SweepState::Stalled : SweepState::FalseStart, nowUs);
+    finish(progress() >= kStallMinProgress ? SweepState::Stalled : SweepState::FalseStart, lastAdvanceUs_);
   }
 }
 
@@ -293,6 +323,8 @@ SweepStats SweepTracker::stats() const {
   stats.durationMs = (endUs_ - startUs_) / kUsPerMs;
   stats.sweptDeg = timed_ ? 0.0f : (maxUsed_ > params_.sweepDeg ? params_.sweepDeg : maxUsed_);
   stats.columnsShown = shownCount_;
+  const bool everPainted = state_ == SweepState::Painting || painted() || state_ == SweepState::FalseStart;
+  stats.columnsPassed = !everPainted ? 0 : (state_ == SweepState::Completed ? params_.columns : column_ + 1);
   stats.columns = params_.columns;
   stats.direction = direction_;
   stats.timed = timed_;

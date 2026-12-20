@@ -33,7 +33,19 @@ constexpr float kUprightMinG = 0.5f;
 
 // --- Gyro bias and gravity (captured during the countdown) -----------------
 constexpr uint32_t kBiasWindowMs = 600;
-constexpr float kBiasMaxSpreadDps = 1.5f;   // per axis, max - min over the window
+// "Still" means still enough for the MEAN of the window to be the bias, not
+// motionless: hand tremor is zero-mean and averages out. Two per-axis limits:
+// - spread (max - min over the window) catches a bar that is being moved. It
+//   has to clear what a free hand does. ESTIMATE, not measured: the gyro's own
+//   noise at this range and rate is about 0.8 dps peak to peak and tremor adds
+//   a few dps, so the 1.5 dps this started at would mostly have refused a
+//   hand-held bar. Lab > Motion check shows the live rate for tuning.
+// - drift (mean of the older half against the newer half) catches a bar that
+//   is still settling or being turned slowly, which tremor never looks like.
+//   It is also the size of the bias error that can get through: 1 dps is
+//   about 3 degrees over a 3 s sweep.
+constexpr float kBiasMaxSpreadDps = 6.0f;
+constexpr float kBiasMaxDriftDps = 1.0f;
 constexpr uint32_t kBiasRetryMs = 3000;     // extra wait after the countdown
 constexpr float kGravityTauMs = 150.0f;
 constexpr float kGravityMinG = 0.8f;        // outside this the latch is refused
@@ -63,8 +75,12 @@ constexpr float kSweepDegMax = 90.0f;       // arc correction is only sane up to
 constexpr float kSweepDegMin = 20.0f;
 constexpr uint32_t kMaxColumnsPerSec = 60;
 constexpr uint32_t kMinColumnPeriodUs = 1000000u / kMaxColumnsPerSec;
-constexpr uint32_t kArmTimeoutMs = 15000;   // READY with no sweep; also the re-arm wait
+// READY with no sweep (one deadline per READY: a false start does not extend
+// it), and the longest wait for stillness before a repeat take.
+constexpr uint32_t kArmTimeoutMs = 15000;
 constexpr uint32_t kMaxPaintMs = 20000;     // a started pass never runs longer
+// Before a repeat take: gyro pace needs this long a still window (the bias is
+// taken from it); timed pace, which needs no bias, simply waits this long.
 constexpr uint32_t kRearmStillMs = 1000;
 
 // --- Timed pace ------------------------------------------------------------
@@ -85,6 +101,15 @@ constexpr uint16_t kReadyNoteMs = 300;
 constexpr uint16_t kDoneHz = 660;
 constexpr uint16_t kDoneNoteMs = 120;
 constexpr uint16_t kDoneGapMs = 80;
+// "It failed, look at the screen": a square-wave buzz (a small speaker barely
+// plays a 220 Hz sine; the harmonics carry it), unlike every other cue.
+constexpr uint16_t kErrorHz = 220;
+constexpr uint16_t kErrorNoteMs = 400;
+constexpr float kErrorAmp = 0.6f;
+// The sequencer is idle once the last sample is rendered, but up to 4 x 240
+// frames (60 ms at 16 kHz) are still in the I2S queue, and stopping the audio
+// engine zeroes that queue. Wait this long after idle before stopping.
+constexpr uint32_t kCueTailMs = 100;
 
 // --- Fault handling --------------------------------------------------------
 // Gyro pace with no new IMU sample for this long: abort to setup and say so.
@@ -92,7 +117,9 @@ constexpr uint32_t kSampleStaleMs = 500;
 // update() not called for this long while armed (a notice was on screen): the
 // countdown starts over instead of trusting timers that ran without it.
 constexpr uint32_t kLoopStallMs = 250;
-// A pass that showed fewer than this share of its columns was swept too fast.
+// Showing fewer than this share of the columns the sweep went over means it
+// was too fast for the display; going over fewer than this share of all the
+// columns means it stopped short of the set angle.
 constexpr float kGoodCoverage = 0.9f;
 
 // --- Colours (RGB565) ------------------------------------------------------

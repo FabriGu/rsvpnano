@@ -77,9 +77,7 @@ class LightBrushMode final : public Mode {
     const uint32_t now = millis();
     sound::tick(now);
     if (!armed()) {
-      if (sound::active() && sound::idle()) {
-        sound::end();  // the last pass's cues have played out
-      }
+      finishCues(now);
       return;
     }
 
@@ -98,7 +96,7 @@ class LightBrushMode final : public Mode {
     pollMotion(now);
     if (plan_.pace == Pace::Gyro && now - lastGyroSampleMs_ > kSampleStaleMs) {
       Serial.println("[lab-brush] no gyro sample for 500 ms while armed");
-      leaveArmed(host, kNoticeImuStopped, false);
+      failArmed(host, kNoticeImuStopped);
       return;
     }
     switch (phase_) {
@@ -130,7 +128,11 @@ class LightBrushMode final : public Mode {
     const ListMenu::Action action = menu_.onTouch(event, nowMs);
     if (action == ListMenu::Action::Moved) {
       menu_.render(host.display());
-    } else if (action == ListMenu::Action::Selected) {
+    } else if (action == ListMenu::Action::Selected && event.gesture == Input::Gesture::Tapped) {
+      // A quick tap only (Input's own rule: 300 ms, 20 px). ListMenu also
+      // calls a finger that rested and lifted a tap, and this bar is held by
+      // its screen: back on this page after a run, shifting the grip must not
+      // start another run or change a setting.
       if (advancedPage_) {
         selectAdvanced(host);
       } else {
@@ -329,8 +331,10 @@ class LightBrushMode final : public Mode {
     imuOk_ = sensor.begin();
     const bool wantedGyro = currentPlan(host).pace == Pace::Gyro;
     // "Enable the gyro if needed": a no-op when it is still on from enter(),
-    // a fresh start when something reset the chip in between.
-    gyroOk_ = gyroOk_ && imuOk_ && sensor.enableGyro();
+    // a fresh start when something reset the chip in between, and another
+    // try (about 250 ms) when it did not start before, so one bad read at
+    // enter() does not mean timed pace until the mode is reopened.
+    gyroOk_ = imuOk_ && sensor.enableGyro();
     plan_ = currentPlan(host);
     if (wantedGyro && !gyroOk_) {
       // Never paint a gyro pass without a gyro: say so and let the next PAINT
@@ -355,6 +359,7 @@ class LightBrushMode final : public Mode {
     passes_ = 0;
     requiredDirection_ = 0;
     haveSample_ = false;
+    cuesIdle_ = false;
     gravity_.reset();
     Serial.printf("[lab-brush] armed source=%s pace=%s cols=%d sweep=%d slit=%d\n", sourceLabel(settings_.source),
                   paceLabel(plan_.pace), strip_.columns, static_cast<int>(settings_.sweepDeg()),
@@ -377,6 +382,31 @@ class LightBrushMode final : public Mode {
     advancedPage_ = false;
     rebuildMenu(host, notice_.isEmpty() ? static_cast<size_t>(RowPaint) : static_cast<size_t>(RowStatus));
     menu_.render(host.display());
+  }
+
+  // A run that ends in a fault has to be heard: the screen with the reason on
+  // it faces the camera, not the person holding the bar.
+  void failArmed(Host &host, const char *notice) {
+    // Queued behind whatever cue is still playing; no clear(), which would
+    // drop this note too.
+    sound::note(kErrorHz, kErrorNoteMs, kErrorAmp, core::Wave::Square);
+    leaveArmed(host, notice, true);
+  }
+
+  // On the setup screen with the last cues still playing: stop the audio
+  // engine once they are out of the speaker, not merely rendered.
+  void finishCues(uint32_t now) {
+    if (!sound::active() || !sound::idle()) {
+      cuesIdle_ = false;
+      return;
+    }
+    if (!cuesIdle_) {
+      cuesIdle_ = true;
+      cuesIdleSinceMs_ = now;
+    } else if (now - cuesIdleSinceMs_ >= kCueTailMs) {
+      cuesIdle_ = false;
+      sound::end();
+    }
   }
 
   void startCountdown(uint32_t now) {
@@ -461,9 +491,9 @@ class LightBrushMode final : public Mode {
       // Bias is mandatory: wait for stillness, then give up. Never zero bias.
       if (!stillness_.still() || !gravityUsable()) {
         if (elapsed >= countdownMs + kBiasRetryMs) {
-          Serial.printf("[lab-brush] bias not captured: spread %.1f dps over %d samples\n",
-                        stillness_.spreadDps(), stillness_.count());
-          leaveArmed(host, kNoticeHoldStill, false);
+          Serial.printf("[lab-brush] bias not captured: spread %.1f dps, drift %.1f dps over %d samples\n",
+                        stillness_.spreadDps(), stillness_.driftDps(), stillness_.count());
+          failArmed(host, kNoticeHoldStill);
         }
         return;
       }
@@ -487,11 +517,11 @@ class LightBrushMode final : public Mode {
   // painting at once (timed).
   void startSweep() {
     sound::note(kReadyHz, kReadyNoteMs);
-    const uint32_t nowUs = micros();
+    readyUs_ = micros();
     if (isTimed(plan_.pace)) {
-      tracker_.beginTimed(sweepParams(), timedDurationMs(plan_.pace), nowUs);
+      tracker_.beginTimed(sweepParams(), timedDurationMs(plan_.pace), readyUs_);
     } else {
-      tracker_.beginGyro(sweepParams(), bias_, gravityUnit_, nowUs);
+      tracker_.beginGyro(sweepParams(), bias_, gravityUnit_, readyUs_);
     }
     pacer_.reset();
     maxFlushUs_ = 0;
@@ -524,8 +554,10 @@ class LightBrushMode final : public Mode {
     onSlit_ = SlitCommand();
     const SweepState state = tracker_.state();
     if (state == SweepState::FalseStart) {
-      // A twitch, not a sweep: wait for the real one, without a cue.
-      tracker_.beginGyro(sweepParams(), bias_, gravityUnit_, micros());
+      // A twitch, not a sweep: wait for the real one, without a cue. The arm
+      // timeout still counts from READY, so a bar that keeps being jolted
+      // (carried about, put in a bag) cannot stay armed at full backlight.
+      tracker_.beginGyro(sweepParams(), bias_, gravityUnit_, readyUs_);
       pacer_.reset();
       return;
     }
@@ -562,22 +594,24 @@ class LightBrushMode final : public Mode {
     stillness_.reset(kRearmStillMs);
   }
 
-  // After a pass: wait until the bar is held still again, then go straight
-  // back to READY (gyro) or to a fresh countdown (timed, which needs the
-  // warning because it starts by the clock).
+  // After a pass. Timed pace needs no bias, so it needs no stillness: a short
+  // wait, then a fresh countdown (the warning it needs because it starts by
+  // the clock), the same with or without a gyro. Gyro pace waits until the bar
+  // is held still again, takes a new bias and goes straight back to READY.
   void updateRearm(Host &host, uint32_t now) {
     const uint32_t waited = now - rearmStartMs_;
-    const bool gyroPaced = plan_.pace == Pace::Gyro;
-    // Without a gyro there is nothing to measure stillness with: just wait.
-    const bool rested = gyroOk_ ? (stillness_.still() && (!gyroPaced || gravityUsable())) : waited >= kRearmStillMs;
-    if (!rested) {
-      if (waited >= kArmTimeoutMs) {
-        leaveArmed(host, "", true);  // the status row shows the last pass
+    if (plan_.pace != Pace::Gyro) {
+      if (waited >= kRearmStillMs) {
+        startCountdown(now);
       }
       return;
     }
-    if (!gyroPaced) {
-      startCountdown(now);
+    if (!stillness_.still() || !gravityUsable()) {
+      if (waited >= kArmTimeoutMs) {
+        Serial.printf("[lab-brush] not still for a repeat take: spread %.1f dps, drift %.1f dps\n",
+                      stillness_.spreadDps(), stillness_.driftDps());
+        failArmed(host, kNoticeNotRested);
+      }
       return;
     }
     bias_ = stillness_.mean();
@@ -620,6 +654,9 @@ class LightBrushMode final : public Mode {
   uint32_t lastGyroSampleMs_ = 0;
   uint32_t lastUpdateMs_ = 0;
   uint32_t maxFlushUs_ = 0;
+  uint32_t readyUs_ = 0;         // micros() at READY: the arm timeout counts from here
+  uint32_t cuesIdleSinceMs_ = 0;
+  bool cuesIdle_ = false;        // the cues were all rendered at cuesIdleSinceMs_
   uint8_t beepsDone_ = 0;
   bool flashOn_ = false;
   bool haveSample_ = false;
