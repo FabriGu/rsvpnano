@@ -50,8 +50,7 @@ std::vector<String> mainRows(const Settings &settings, const SetupView &view) {
 
   items.push_back("Advanced");
   // A missing speaker is said here, where it stays visible after a pass.
-  items.push_back(view.soundFailed ? "Back (BOOT paints; no speaker: watch red flashes)"
-                                   : "Back (BOOT button paints)");
+  items.push_back(view.soundFailed ? "Back (no speaker: watch red flashes)" : "Back");
   items.push_back(view.status);
   return items;
 }

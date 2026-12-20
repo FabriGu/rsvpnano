@@ -35,11 +35,10 @@ Setup screen (swipe to move, tap to change):
 A row acts on a quick tap only. A finger that rests on the glass and then
 lifts does nothing, because the bar is held by its screen.
 
-**BOOT on the setup screen arms**, the same as tapping PAINT: the screen faces
-the camera while you paint, and BOOT is on the side facing you. This is the one
-place Light Brush differs from the other Lab modes, where BOOT goes back to the
-Lab list. To leave, use the Back row or PWR (main menu); BOOT hold is standby
-as usual.
+Only the PAINT row arms. On the setup screen the buttons do what they do in
+every Lab mode: BOOT goes back to the Lab list (so does the Back row), PWR
+goes to the main menu and BOOT hold is standby. Tap PAINT, then turn the
+screen to the camera during the countdown.
 
 Once armed the screen is black and stays black; follow the sound:
 

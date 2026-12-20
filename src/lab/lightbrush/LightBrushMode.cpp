@@ -6,10 +6,12 @@
 // the setup screen's words in LightBrushMenu, the drawing in LightBrushSlit.
 // See docs/lab/light-brush.md.
 //
-//   SETUP -> (PAINT or BOOT) -> COUNTDOWN -> READY/PAINT -> DONE -> re-arm
+//   SETUP -> (PAINT row) -> COUNTDOWN -> READY/PAINT -> DONE -> re-arm
 //
 // While armed the screen is black except for the slit, touch is ignored and
-// every button is consumed (BOOT or PWR tap: back to SETUP).
+// every button is consumed (BOOT or PWR tap: back to SETUP). On the setup
+// screen no run is live, so the buttons keep their Lab meaning (BOOT tap:
+// Lab list).
 #include "display/DisplayManager.h"
 #include "lab/LabListMenu.h"
 #include "lab/LabModes.h"
@@ -153,10 +155,8 @@ class LightBrushMode final : public Mode {
       }
       return true;
     }
-    if (boot && tap) {
-      arm(host);  // eyes-free arming; the Back row and PWR still leave
-      return true;
-    }
+    // Setup screen: no run is live, so nothing is consumed and BOOT tap goes
+    // back to the Lab list as in every other mode. Only the PAINT row arms.
     return false;
   }
 
