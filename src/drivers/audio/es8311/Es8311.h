@@ -36,6 +36,9 @@ bool begin(Context &context);
 bool prepareOutput(Context &context);
 bool recoverOutputPath(Context &context);
 bool writeSamples(Context &context, const int16_t *samples, size_t sampleCount, uint32_t timeoutMs);
+// Unmutes the DAC and writes its digital volume register (0x32) directly:
+// 0xBF = 0 dB, 0.5 dB per step, 0xFF = +32 dB (what the beep path uses).
+bool setDacVolume(Context &context, uint8_t reg);
 bool available(const Context &context);
 
 }  // namespace BoardDrivers::Es8311

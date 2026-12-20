@@ -3477,3 +3477,155 @@ void DisplayManager::renderFocusTimerScreen(const String &mode, const String &ge
   drawBatteryBadge(virtualWidth, virtualHeight);
   flushScaledFrame(1, virtualWidth, virtualHeight);
 }
+
+#if RSVP_LAB_ENABLED
+// ---------------------------------------------------------------------------
+// Lab canvas: thin public wrappers over the private helpers above. Landscape
+// only; see DisplayManager.h.
+// ---------------------------------------------------------------------------
+
+namespace {
+// lastRenderKey_ after any Lab frame. No normal render produces this key, so
+// the next renderMenu/renderStatus/reader frame is never skipped as "unchanged".
+constexpr char kLabRenderKey[] = "lab|canvas";
+}  // namespace
+
+void DisplayManager::markLabFrame() {
+  tickerPlaybackFrameActive_ = false;
+  if (lastRenderKey_ != kLabRenderKey) {
+    lastRenderKey_ = kLabRenderKey;
+  }
+}
+
+uint16_t DisplayManager::themeBackground() const { return backgroundColor(); }
+uint16_t DisplayManager::themeWord() const { return wordColor(); }
+uint16_t DisplayManager::themeDim() const { return dimColor(); }
+uint16_t DisplayManager::themeFooter() const { return footerColor(); }
+uint16_t DisplayManager::themeFocus() const { return focusColor(); }
+
+uint16_t DisplayManager::blend(uint16_t color, uint8_t alpha) const {
+  return blendOverBackground(color, alpha);
+}
+
+uint16_t DisplayManager::toPanel(uint16_t color) { return panelColor(color); }
+
+uint16_t DisplayManager::rgb(uint8_t r, uint8_t g, uint8_t b) { return rgb565(r, g, b); }
+
+int DisplayManager::canvasWidth() const { return kDisplayWidth; }
+int DisplayManager::canvasHeight() const { return kDisplayHeight; }
+
+void DisplayManager::canvasClear() {
+  if (!initialized_) {
+    return;
+  }
+  clearVirtualBuffer(kDisplayWidth, kDisplayHeight);
+}
+
+void DisplayManager::canvasFillRect(int x, int y, int width, int height, uint16_t color) {
+  if (!initialized_ || width <= 0 || height <= 0) {
+    return;
+  }
+  fillVirtualRect(x, y, width, height, color);
+}
+
+void DisplayManager::canvasTinyText(const String &text, int x, int y, uint16_t color, int scale) {
+  if (!initialized_) {
+    return;
+  }
+  drawTinyTextAt(text, x, y, color, std::max(1, scale));
+}
+
+void DisplayManager::canvasTinyTextCentered(const String &text, int y, uint16_t color, int scale) {
+  if (!initialized_) {
+    return;
+  }
+  drawTinyTextCentered(text, y, color, std::max(1, scale));
+}
+
+int DisplayManager::canvasTinyTextWidth(const String &text, int scale) const {
+  return measureTinyTextWidth(text, std::max(1, scale));
+}
+
+void DisplayManager::canvasSerifText(const String &text, int x, int y, uint16_t color,
+                                     uint8_t scalePercent) {
+  if (!initialized_) {
+    return;
+  }
+  drawSerifTextScaledAt(text, x, y, color, scalePercent);
+}
+
+int DisplayManager::canvasSerifTextWidth(const String &text, uint8_t scalePercent) const {
+  return measureSerifTextWidthScaled(text, scalePercent);
+}
+
+int DisplayManager::canvasSerifLineHeight(uint8_t scalePercent) const {
+  return scalePercent >= 100 ? baseGlyphHeight()
+                             : scaledPercentDimension(baseGlyphHeight(), scalePercent);
+}
+
+uint16_t *DisplayManager::canvasPixels() { return initialized_ ? virtualFrame_ : nullptr; }
+
+int DisplayManager::canvasStride() const { return kVirtualBufferWidth; }
+
+void DisplayManager::canvasFlush() {
+  if (!initialized_) {
+    return;
+  }
+  flushScaledFrame(1, logicalWidth(), logicalHeight());
+  markLabFrame();
+}
+
+void DisplayManager::canvasFlushBand(int yStart, int yEnd) {
+  if (!initialized_) {
+    return;
+  }
+  flushFullWidthLogicalBand(yStart, yEnd);
+  markLabFrame();
+}
+
+bool DisplayManager::tinyGlyphRows(char c, uint8_t rows[7]) {
+  const uint8_t *found = tinyRowsFor(c);
+  std::memcpy(rows, found, kTinyGlyphHeight);
+  return c == '?' || found != tinyRowsFor('?');
+}
+
+void DisplayManager::flushColumnsDirect(int yStart, int yEnd, ColumnFn fn, void *ctx) {
+  if (!initialized_ || txBuffer_ == nullptr || fn == nullptr ||
+      isPortraitOrientation(uiOrientation_)) {
+    return;
+  }
+  yStart = std::max(0, std::min(kDisplayHeight, yStart));
+  yEnd = std::max(0, std::min(kDisplayHeight, yEnd));
+  const int count = yEnd - yStart;
+  if (count <= 0) {
+    return;
+  }
+
+  // A logical column is one native row, and logical y runs along native x. The
+  // panel only takes a column window and always writes from native row 0, so
+  // every column is sent, in native-row order.
+  const bool flipped = uiOrientation_ == Board::UiOrientation::LandscapeFlipped;
+  const int physicalXStart = flipped ? (kDisplayHeight - yEnd) : yStart;
+  const int rowsPerChunk =
+      std::max(1, static_cast<int>((txBufferBytes_ / sizeof(uint16_t)) / static_cast<size_t>(count)));
+
+  for (int nativeYStart = 0; nativeYStart < kPanelNativeHeight; nativeYStart += rowsPerChunk) {
+    const int nativeRows = std::min(rowsPerChunk, kPanelNativeHeight - nativeYStart);
+    for (int localNativeY = 0; localNativeY < nativeRows; ++localNativeY) {
+      const int nativeY = nativeYStart + localNativeY;
+      uint16_t *dstRow = txBuffer_ + localNativeY * count;
+      fn(ctx, flipped ? nativeY : (kDisplayWidth - 1 - nativeY), yStart, count, dstRow);
+      if (flipped) {
+        // LandscapeFlipped: native x runs against logical y
+        // (logical y = yEnd - 1 - localNativeX).
+        std::reverse(dstRow, dstRow + count);
+      }
+    }
+    if (!drawBitmap(physicalXStart, nativeYStart, physicalXStart + count,
+                    nativeYStart + nativeRows, txBuffer_)) {
+      break;
+    }
+  }
+  markLabFrame();
+}
+#endif  // RSVP_LAB_ENABLED

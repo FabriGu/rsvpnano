@@ -654,6 +654,10 @@ bool ReadingLoop::currentWordEndsSentence() const {
   return wordEndsSentenceAt(currentIndex_);
 }
 
+bool ReadingLoop::wordEndsSentence(size_t wordIndex) const {
+  return wordEndsSentenceAt(wordIndex);
+}
+
 bool ReadingLoop::atEnd() const {
   const size_t count = wordCount();
   return count == 0 || currentIndex_ + 1 >= count;

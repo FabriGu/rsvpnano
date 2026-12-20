@@ -1,0 +1,91 @@
+#include "lab/pager/core/FlipDetector.h"
+
+#include <cmath>
+
+namespace lab::pager {
+
+void FlipDetector::configure(int8_t zSign) {
+  zSign_ = zSign > 0 ? 1 : (zSign < 0 ? -1 : 0);
+  faceDown_ = false;
+  timing_ = false;
+}
+
+void FlipDetector::reset() {
+  faceDown_ = false;
+  timing_ = false;
+}
+
+int8_t FlipDetector::signFromFlat(float az) {
+  if (!std::isfinite(az) || std::fabs(az) < kZCalibrateMinG) {
+    return 0;
+  }
+  return az > 0.0f ? 1 : -1;
+}
+
+FlipDetector::Event FlipDetector::feed(float az, uint32_t nowMs) {
+  if (zSign_ == 0 || !std::isfinite(az)) {
+    timing_ = false;
+    return Event::None;
+  }
+  const float up = az * static_cast<float>(zSign_);  // +1 g when the screen faces up
+  const bool wantsChange = faceDown_ ? (up > -kFlipExitG) : (up < -kFlipThresholdG);
+  if (!wantsChange) {
+    timing_ = false;
+    return Event::None;
+  }
+  if (!timing_) {
+    timing_ = true;
+    sinceMs_ = nowMs;
+    return Event::None;
+  }
+  if (nowMs - sinceMs_ < kFlipHoldMs) {
+    return Event::None;
+  }
+  timing_ = false;
+  faceDown_ = !faceDown_;
+  return faceDown_ ? Event::FaceDown : Event::FaceUp;
+}
+
+void RaiseDetector::reset() { *this = RaiseDetector{}; }
+
+bool RaiseDetector::feed(float ax, float ay, float az, uint32_t tMs) {
+  if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az)) {
+    return false;
+  }
+  if (hasSample_ && tMs - lastSampleMs_ > kRaiseStaleGapMs) {
+    // A long hole in the stream: the gravity estimate is stale, start over
+    // rather than report the catch-up as motion.
+    gravity_.reset();
+    timing_ = false;
+    hasSample_ = false;
+  }
+  const float dtMs = hasSample_ ? static_cast<float>(tMs - lastSampleMs_) : 0.0f;
+  // High-pass against the estimate from BEFORE this sample, then update it.
+  const core::Vec3 before = gravity_.primed() ? gravity_.value() : core::Vec3{ax, ay, az};
+  gravity_.update(ax, ay, az, dtMs, static_cast<float>(kRaiseGravityTauMs));
+  hasSample_ = true;
+  lastSampleMs_ = tMs;
+
+  lastHighPassG_ = core::length(core::Vec3{ax - before.x, ay - before.y, az - before.z});
+  if (lastHighPassG_ <= kRaiseG) {
+    timing_ = false;
+    return false;
+  }
+  if (!timing_) {
+    timing_ = true;
+    sinceMs_ = tMs;
+    return false;
+  }
+  if (tMs - sinceMs_ < kRaiseHoldMs) {
+    return false;
+  }
+  if (hasFired_ && tMs - lastFireMs_ < kRaiseRefractoryMs) {
+    return false;
+  }
+  hasFired_ = true;
+  lastFireMs_ = tMs;
+  timing_ = false;
+  return true;
+}
+
+}  // namespace lab::pager

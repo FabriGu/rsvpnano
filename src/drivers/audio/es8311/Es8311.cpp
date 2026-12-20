@@ -290,6 +290,19 @@ bool writeSamples(Context &context, const int16_t *samples, size_t sampleCount,
   return true;
 }
 
+bool setDacVolume(Context &context, uint8_t reg) {
+  if (!context.available || !context.i2sInitialized) {
+    return false;
+  }
+
+  uint8_t dacMute = 0;
+  if (!readRegister(context, kDacReg31, dacMute)) {
+    return false;
+  }
+  dacMute &= 0x9F;
+  return writeRegister(context, kDacReg31, dacMute) && writeRegister(context, kDacReg32, reg);
+}
+
 bool available(const Context &context) { return context.available; }
 
 }  // namespace BoardDrivers::Es8311
