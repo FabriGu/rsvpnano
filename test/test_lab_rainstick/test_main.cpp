@@ -1,16 +1,22 @@
-#include <unity.h>
+#include "RainstickTestSupport.h"
 
-// Placeholder owned by the Lab "rainstick" pick. The foundation ships it so the
-// native_test filter matches; the pick branch replaces this file with its own
-// host self-check (see its spec and src/lab/README.md).
+// Host self-check for the Rainstick pick: the sand simulation, the column
+// raster and the synthesiser, with no hardware.
+//
+//   test_sand.cpp       conservation, exclusion, stillness, hysteresis, pours,
+//                       intensity, determinism, step clock, raster
+//   test_synth.cpp      0.45 full-scale limit, silence, pitch, bed, thunder
+//   test_artifacts.cpp  rainstick.wav + ten PPM frames, only when asked:
+//
+//   LAB_ARTIFACT_DIR=/tmp/rainstick pio test -e native_test -f test_lab_rainstick
 
 void setUp() {}
 void tearDown() {}
 
-void test_rainstick_placeholder() { TEST_ASSERT_TRUE(true); }
-
 int main(int, char **) {
   UNITY_BEGIN();
-  RUN_TEST(test_rainstick_placeholder);
+  rainstick_test::runSandTests();
+  rainstick_test::runSynthTests();
+  rainstick_test::runArtifactTests();
   return UNITY_END();
 }
