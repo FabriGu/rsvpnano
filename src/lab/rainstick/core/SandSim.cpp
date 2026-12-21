@@ -57,6 +57,8 @@ void SandSim::reset(uint32_t seed) {
   moved_ = 0;
   mobile_ = 0;
   damActive_ = false;
+  std::memset(pegGlow_, 0, sizeof(pegGlow_));
+  glowing_ = false;
   if (!attached()) {
     return;
   }
@@ -92,7 +94,11 @@ void SandSim::reset(uint32_t seed) {
   }
 }
 
-void SandSim::emitImpact(const Grain &grain, ImpactKind kind) {
+void SandSim::emitImpact(const Grain &grain, ImpactKind kind, int struckX, int struckY) {
+  if (kind == ImpactKind::Peg) {
+    pegGlow_[glowSlot(struckX, struckY)] = 255;
+    glowing_ = true;
+  }
   if (impactCount_ >= kMaxImpactsPerStep) {
     ++impactOverflow_;
     return;
@@ -207,7 +213,7 @@ void SandSim::step(float inputG) {
       if (type == kCellSolid) {
         // y is never a wall row, so a solid cell straight ahead is a peg.
         if (grain.run >= kMinRunCells) {
-          emitImpact(grain, ImpactKind::Peg);
+          emitImpact(grain, ImpactKind::Peg, nextX, y);
         }
       } else if (type >= kCellGrainFirst) {
         stoppedHard = (ahead & kCellMovingBit) == 0;
@@ -222,7 +228,7 @@ void SandSim::step(float inputG) {
     if (targetY < 0) {
       if (stoppedHard) {
         if (grain.run >= kPileRunCells) {
-          emitImpact(grain, ImpactKind::Pile);
+          emitImpact(grain, ImpactKind::Pile, nextX, y);
         }
         grain.flags = static_cast<uint8_t>(grain.flags & ~kGrainCarried);
       }
@@ -304,6 +310,51 @@ void SandSim::setDam(int cellX, int cellY) {
 }
 
 void SandSim::clearDam() { damActive_ = false; }
+
+uint8_t SandSim::pegGlow(int x, int y) const {
+  if (!glowing_ || x < 0 || x >= kCols || y < 0 || y >= kRows || !pegAt(x, y)) {
+    return 0;
+  }
+  return pegGlow_[glowSlot(x, y)];
+}
+
+bool SandSim::decayGlow(uint8_t step) {
+  if (!glowing_) {
+    return false;
+  }
+  bool any = false;
+  for (uint8_t &glow : pegGlow_) {
+    glow = glow > step ? static_cast<uint8_t>(glow - step) : 0;
+    any = any || glow != 0;
+  }
+  glowing_ = any;
+  return any;
+}
+
+void SandSim::glowNearest(int cellX, int cellY) {
+  int bestX = -1;
+  int bestY = -1;
+  int bestDistance = 0;
+  const int column = cellX / kPegSpacingX;
+  for (int c = column - 2; c <= column + 2; ++c) {
+    const int x = c * kPegSpacingX;
+    for (int y = 1; y < kRows - 1; ++y) {
+      if (x < 0 || x >= kCols || !pegAt(x, y)) {
+        continue;
+      }
+      const int distance = (x - cellX) * (x - cellX) + (y - cellY) * (y - cellY);
+      if (bestX < 0 || distance < bestDistance) {
+        bestX = x;
+        bestY = y;
+        bestDistance = distance;
+      }
+    }
+  }
+  if (bestX >= 0) {
+    pegGlow_[glowSlot(bestX, bestY)] = 255;
+    glowing_ = true;
+  }
+}
 
 float SandSim::meanX() const {
   if (!attached()) {

@@ -23,6 +23,7 @@
 #include "lab/rainstick/core/RainSynth.h"
 #include "lab/rainstick/core/SandRaster.h"
 #include "lab/rainstick/core/SandSim.h"
+#include "lab/ui/LabUi.h"
 
 namespace lab {
 
@@ -49,9 +50,8 @@ constexpr int kOverlayRowLast = 22;
 constexpr int kMessageY = 74;
 constexpr int kMessageScale = 3;
 
-// Grain shades: themeWord at these alphas over the background.
-constexpr uint8_t kGrainAlpha[rainstick::kGrainShades] = {255, 200, 150};
-constexpr uint8_t kDamAlpha = 110;  // themeDim, faint: the finger covers it anyway
+// Resting grain shades: themeWord at these alphas; moving grains are full ink.
+constexpr uint8_t kGrainRestAlpha[rainstick::kGrainShades] = {220, 180, 150};
 
 constexpr const char *kPrefMaterial = "rs_mat";  // uchar 0..2: index into kMaterials
 
@@ -317,6 +317,9 @@ class RainstickMode final : public Mode {
         lastMoveMs_ = nowMs;
         dirty_ = true;
       }
+      if (sim_.impactCount() > 0) {
+        dirty_ = true;  // a lit peg to draw
+      }
       windowImpacts_ += static_cast<uint32_t>(sim_.impactCount()) + sim_.impactOverflow();
     }
     windowSteps_ += static_cast<uint32_t>(steps);
@@ -385,12 +388,18 @@ class RainstickMode final : public Mode {
     DisplayManager &display = host.display();
     // Theme colours every frame, so the night theme stays amber.
     const uint16_t word = display.themeWord();
+    const uint16_t dim = display.themeDim();
     palette_.background = DisplayManager::toPanel(display.themeBackground());
-    palette_.solid = DisplayManager::toPanel(display.themeDim());
+    palette_.wall = DisplayManager::toPanel(dim);
+    palette_.peg = DisplayManager::toPanel(display.blend(dim, ui::kAlphaMid));
+    palette_.pegGlow[0] = DisplayManager::toPanel(word);
+    palette_.pegGlow[1] = DisplayManager::toPanel(display.blend(word, ui::kAlphaStrong));
+    palette_.pegGlow[2] = DisplayManager::toPanel(display.blend(word, ui::kAlphaMid));
     for (int shade = 0; shade < rainstick::kGrainShades; ++shade) {
-      palette_.grain[shade] = DisplayManager::toPanel(display.blend(word, kGrainAlpha[shade]));
+      palette_.grainRest[shade] = DisplayManager::toPanel(display.blend(word, kGrainRestAlpha[shade]));
     }
-    palette_.dam = DisplayManager::toPanel(display.blend(display.themeDim(), kDamAlpha));
+    palette_.grainMoving = DisplayManager::toPanel(word);
+    palette_.dam = DisplayManager::toPanel(display.blend(dim, ui::kAlphaFaint));
     overlayPixels_ = overlayVisible_ ? display.canvasPixels() : nullptr;
     overlayStride_ = display.canvasStride();
 
@@ -400,7 +409,8 @@ class RainstickMode final : public Mode {
     const uint32_t frameMs = (micros() - startUs + 500u) / 1000u;
     frameWorstMs_ = frameMs > frameWorstMs_ ? frameMs : frameWorstMs_;
 
-    dirty_ = false;
+    // A struck peg fades over the next frames (CHIMES), or after one.
+    dirty_ = sim_.decayGlow(rainstick::kMaterials[material_].glowDecayPerFrame);
   }
 
   static void columnThunk(void *ctx, int x, int yStart, int count, uint16_t *panelPixels) {

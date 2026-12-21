@@ -47,14 +47,14 @@ constexpr int kImpactEnergyPerRunCell = 6;
 
 // --- Interaction -----------------------------------------------------------
 constexpr int kScatterCells = 36;   // longest throw of one shake (spec: 6, superseded)
-constexpr int kDamRadiusCells = 7;  // finger dam
+constexpr int kDamRadiusCells = 16;  // finger dam: 32 px radius, a fingertip
 
 // Shake = scatter + thunder. Framework defaults.
 constexpr core::ShakeConfig kShake = {0.9f, 3, 40, 200, 600, 1200};
 
 // --- Sound -----------------------------------------------------------------
-constexpr float kVoiceMixGain = 0.4f;    // one full-energy voice into the soft clip
-constexpr float kMinImpactAmp = 0.25f;   // amplitude of an energy-0 impact (energy 255 = 1.0)
+constexpr float kVoiceMixGain = 0.7f;    // one voice into the soft clip: a gentle hit is about 0.12 FS
+constexpr float kMinImpactAmp = 0.5f;    // amplitude of an energy-0 impact (energy 255 = 1.0)
 constexpr float kPilePitchRatio = 0.5f;  // sand landing: an octave down...
 constexpr float kPileGain = 0.6f;        // ...and softer
 // The main loop delivers impacts in bursts (three steps after each screen

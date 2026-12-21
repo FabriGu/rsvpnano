@@ -10,17 +10,27 @@ void test_materials_table() {
   TEST_ASSERT_EQUAL_STRING("CHIMES", kMaterials[0].name);
   TEST_ASSERT_EQUAL_STRING("RAIN", kMaterials[1].name);
   TEST_ASSERT_EQUAL_STRING("SEEDS", kMaterials[2].name);
-  TEST_ASSERT_TRUE(kMaterials[0].pentatonic);
-  TEST_ASSERT_TRUE(kMaterials[1].noiseExcite);
+  TEST_ASSERT_TRUE(kMaterials[0].voicing == Voicing::Scale);
+  TEST_ASSERT_TRUE(kMaterials[1].voicing == Voicing::Noise);
+  TEST_ASSERT_TRUE(kMaterials[2].voicing == Voicing::Swept);
+  TEST_ASSERT_EQUAL_UINT8(3, kMaterials[0].maxTriggersPerBlock);
+  TEST_ASSERT_EQUAL_UINT8(16, kMaterials[1].maxTriggersPerBlock);
+  TEST_ASSERT_EQUAL_UINT8(8, kMaterials[2].maxTriggersPerBlock);
   for (const Material &material : kMaterials) {
-    TEST_ASSERT_TRUE(material.fMinHz < material.fMaxHz);
-    // Nothing above 5.5 kHz, jitter included.
-    TEST_ASSERT_TRUE(material.fMaxHz * (material.pentatonic || material.noiseExcite ? 1.0f : 1.0f + kPitchJitter) <=
-                     kMaxFreqHz);
+    if (material.voicing == Voicing::Scale) {
+      TEST_ASSERT_TRUE(material.fMinHz == 0.0f && material.fMaxHz == 0.0f);
+    } else {
+      TEST_ASSERT_TRUE(material.fMinHz < material.fMaxHz);
+      // Nothing above 5.5 kHz, jitter included.
+      TEST_ASSERT_TRUE(material.fMaxHz * (material.voicing == Voicing::Swept ? 1.0f + kPitchJitter : 1.0f) <=
+                       kMaxFreqHz);
+    }
     TEST_ASSERT_TRUE(material.decayMs > 0.0f && material.decayMs <= 400.0f);
+    TEST_ASSERT_TRUE(material.maxTriggersPerBlock >= 1 && material.maxTriggersPerBlock <= kMaxTriggersPerBlock);
+    TEST_ASSERT_GREATER_THAN_UINT8(0, material.glowDecayPerFrame);
   }
   for (float note : kPentatonicHz) {
-    TEST_ASSERT_TRUE(note >= kMaterials[0].fMinHz && note <= kMaterials[0].fMaxHz);
+    TEST_ASSERT_TRUE(note >= kMinFreqHz && note <= kMaxFreqHz);
   }
 }
 
@@ -211,6 +221,81 @@ void test_thunder() {
   TEST_ASSERT_TRUE(synth.idle());
 }
 
+void test_gentle_hit_is_audible() {
+  // The softest CHIMES hit (energy 0) reaches 0.10 of full scale, under the
+  // same 0.45 ceiling: about 9 dB above the old levels.
+  RainSynth synth;
+  synth.reset(17);
+  Impact impact;
+  impact.xCell = 100;
+  impact.energy = 0;
+  TEST_ASSERT_TRUE(synth.push(impact));
+  Level level;
+  renderInto(synth, 1600, level);
+  char message[96];
+  std::snprintf(message, sizeof(message), "gentle-hit peak FS %.3f (%d counts)", level.peak / 32767.0, level.peak);
+  TEST_MESSAGE(message);
+  TEST_ASSERT_GREATER_OR_EQUAL_INT(3277, level.peak);  // 0.10 * 32767
+  TEST_ASSERT_LESS_THAN_INT(kOutputPeakCounts, level.peak);
+}
+
+void test_trigger_cap_sends_the_rest_to_the_bed() {
+  // CHIMES starts at most 3 voices per block; what else the block took from
+  // the ring raises the noise bed instead of vanishing.
+  RainSynth dense;
+  dense.reset(19);
+  for (int i = 0; i < 20; ++i) {
+    Impact impact;
+    impact.xCell = static_cast<uint16_t>(i * 15);
+    impact.energy = 120;
+    TEST_ASSERT_TRUE(dense.push(impact));
+  }
+  int16_t block[kBlock];
+  dense.render(block, kBlock);
+  TEST_ASSERT_EQUAL_INT(3, dense.activeVoices());
+  TEST_ASSERT_TRUE_MESSAGE(dense.bedTarget() > 0.0f, "the excess did not reach the bed");
+
+  RainSynth sparse;  // 6 waiting: a block takes half, which is the cap
+  sparse.reset(19);
+  for (int i = 0; i < 6; ++i) {
+    Impact impact;
+    impact.xCell = static_cast<uint16_t>(i * 15);
+    TEST_ASSERT_TRUE(sparse.push(impact));
+  }
+  sparse.render(block, kBlock);
+  TEST_ASSERT_EQUAL_INT(3, sparse.activeVoices());
+  TEST_ASSERT_TRUE(sparse.bedTarget() == 0.0f);
+}
+
+void test_steal_takes_the_quietest_voice() {
+  // The oldest voice is a slow CHIMES ring that is still loud; nine short
+  // SEEDS clicks after it have nearly died. An eleventh hit must steal a
+  // click, so the chime is still sounding after every click is gone.
+  RainSynth synth;
+  synth.reset(23);
+  int16_t block[kBlock];
+  Impact impact;
+  impact.xCell = 100;
+  impact.energy = 255;
+  synth.setMaterial(0);
+  TEST_ASSERT_TRUE(synth.push(impact));
+  synth.render(block, 1);
+  synth.setMaterial(2);
+  for (int i = 0; i < kVoiceCount - 1; ++i) {
+    impact.xCell = static_cast<uint16_t>(20 + 30 * i);
+    TEST_ASSERT_TRUE(synth.push(impact));
+    synth.render(block, 1);
+  }
+  TEST_ASSERT_EQUAL_INT(kVoiceCount, synth.activeVoices());
+  synth.render(block, 150);  // the clicks fall about 40 dB, the chime about 6
+  TEST_ASSERT_EQUAL_INT(kVoiceCount, synth.activeVoices());
+  TEST_ASSERT_TRUE(synth.push(impact));
+  synth.render(block, 1);
+  Level rest;
+  renderInto(synth, 300, rest);  // every SEEDS voice (225 samples) is over
+  TEST_ASSERT_EQUAL_INT_MESSAGE(1, synth.activeVoices(), "the loud chime was stolen instead of a quiet click");
+}
+
 }  // namespace
 
 void runSynthTests() {
@@ -224,6 +309,9 @@ void runSynthTests() {
   RUN_TEST(test_single_voice_level_and_decay);
   RUN_TEST(test_overflow_feeds_a_noise_bed);
   RUN_TEST(test_thunder);
+  RUN_TEST(test_gentle_hit_is_audible);
+  RUN_TEST(test_trigger_cap_sends_the_rest_to_the_bed);
+  RUN_TEST(test_steal_takes_the_quietest_voice);
 }
 
 }  // namespace rainstick_test

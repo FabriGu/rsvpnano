@@ -2,15 +2,17 @@
 
 #include <cmath>
 
+#include "lab/core/MotionMath.h"
+
 namespace lab::rainstick {
 
 // decayMs is the time for a voice to fall 60 dB, after which it is freed, so
 // "silent" really is all zeros a moment after the sand stops.
 const Material kMaterials[kMaterialCount] = {
-    // name      fMinHz   fMaxHz   decayMs  pentatonic  noiseExcite
-    {"CHIMES", 1046.5f, 2637.0f, 90.0f, true, false},
-    {"RAIN", 2000.0f, 5500.0f, 9.0f, false, true},
-    {"SEEDS", 700.0f, 1800.0f, 14.0f, false, false},
+    // name    voicing          fMinHz   fMaxHz  decayMs  triggers/block  glow fade/frame
+    {"CHIMES", Voicing::Scale, 0.0f, 0.0f, 90.0f, 3, 85},  // a peg stays lit about 3 frames
+    {"RAIN", Voicing::Noise, 2000.0f, 5500.0f, 9.0f, 16, 255},
+    {"SEEDS", Voicing::Swept, 700.0f, 1800.0f, 14.0f, 8, 255},
 };
 
 namespace {
@@ -29,7 +31,9 @@ constexpr float kMaxDecaySamples = 16000.0f;
 
 float onePoleAlpha(float cutoffHz) { return 1.0f - std::exp(-kTwoPi * cutoffHz / kSampleRate); }
 
-float clampFloat(float value, float lo, float hi) { return value < lo ? lo : (value > hi ? hi : value); }
+using core::clampf;
+
+const Material &materialAt(uint8_t index) { return kMaterials[index < kMaterialCount ? index : 0]; }
 
 }  // namespace
 
@@ -41,7 +45,6 @@ void RainSynth::reset(uint32_t seed) {
   for (Voice &voice : voices_) {
     voice = Voice{};
   }
-  nextSerial_ = 1;
   rng_.reseed(seed);
   bedLevel_ = 0.0f;
   bedTarget_ = 0.0f;
@@ -113,46 +116,62 @@ bool RainSynth::idle() const {
   return true;
 }
 
-void RainSynth::trigger(const Impact &impact) {
-  uint8_t materialIndex = material_.load(std::memory_order_relaxed);
-  if (materialIndex >= kMaterialCount) {
-    materialIndex = 0;
+int RainSynth::activeVoices() const {
+  int count = 0;
+  for (const Voice &voice : voices_) {
+    count += voice.samplesLeft != 0 ? 1 : 0;
   }
-  const Material &material = kMaterials[materialIndex];
-  const uint32_t xCell = impact.xCell < kImpactXCells ? impact.xCell : kImpactXCells - 1u;
+  return count;
+}
 
-  float freq;
-  if (material.pentatonic) {
-    freq = kPentatonicHz[xCell * kPentatonicNotes / kImpactXCells];
-  } else if (material.noiseExcite) {
-    freq = material.fMinHz + (material.fMaxHz - material.fMinHz) * rng_.unit();
-  } else {
-    const float position = static_cast<float>(xCell) / static_cast<float>(kImpactXCells - 1);
-    freq = (material.fMinHz + (material.fMaxHz - material.fMinHz) * position) *
-           (1.0f + kPitchJitter * rng_.bipolar());
+// A free voice, else the quietest one: stealing it is the least audible cut.
+RainSynth::Voice &RainSynth::pickVoice() {
+  Voice *quietest = &voices_[0];
+  float quietestLevel = 0.0f;
+  for (Voice &candidate : voices_) {
+    if (candidate.samplesLeft == 0) {
+      return candidate;
+    }
+    const float level = std::fabs(candidate.y1) + std::fabs(candidate.y2);
+    if (&candidate == &voices_[0] || level < quietestLevel) {
+      quietest = &candidate;
+      quietestLevel = level;
+    }
+  }
+  return *quietest;
+}
+
+void RainSynth::trigger(const Impact &impact) {
+  const Material &material = materialAt(material_.load(std::memory_order_relaxed));
+  const uint32_t xCell = impact.xCell < kImpactXCells ? impact.xCell : kImpactXCells - 1u;
+  const bool noiseBurst = material.voicing == Voicing::Noise;
+
+  float freq = 0.0f;
+  switch (material.voicing) {
+    case Voicing::Scale:
+      freq = kPentatonicHz[xCell * kPentatonicNotes / kImpactXCells];
+      break;
+    case Voicing::Noise:
+      freq = material.fMinHz + (material.fMaxHz - material.fMinHz) * rng_.unit();
+      break;
+    case Voicing::Swept: {
+      const float position = static_cast<float>(xCell) / static_cast<float>(kImpactXCells - 1);
+      freq = (material.fMinHz + (material.fMaxHz - material.fMinHz) * position) *
+             (1.0f + kPitchJitter * rng_.bipolar());
+      break;
+    }
   }
   float amp = kMinImpactAmp + (1.0f - kMinImpactAmp) * static_cast<float>(impact.energy) * (1.0f / 255.0f);
   if (impact.kind == ImpactKind::Pile) {
     freq *= kPilePitchRatio;
     amp *= kPileGain;
   }
-  freq = clampFloat(freq, kMinFreqHz, kMaxFreqHz);
-
-  // A free voice, else the oldest.
-  Voice *voice = &voices_[0];
-  for (Voice &candidate : voices_) {
-    if (candidate.samplesLeft == 0) {
-      voice = &candidate;
-      break;
-    }
-    if (candidate.serial < voice->serial) {
-      voice = &candidate;
-    }
-  }
+  freq = clampf(freq, kMinFreqHz, kMaxFreqHz);
+  Voice *voice = &pickVoice();
 
   // y[n] = x[n] + a1 y[n-1] - a2 y[n-2]: an impulse of amp * sin(w) rings as
   // amp * r^n * sin((n + 1) w), so `amp` is the voice's peak.
-  const float decaySamples = clampFloat(material.decayMs * kSamplesPerMs, kMinDecaySamples, kMaxDecaySamples);
+  const float decaySamples = clampf(material.decayMs * kSamplesPerMs, kMinDecaySamples, kMaxDecaySamples);
   const float r = std::exp(-kDecayLn / decaySamples);
   const float w = kTwoPi * freq / kSampleRate;
   const float impulse = amp * std::sin(w);
@@ -160,8 +179,8 @@ void RainSynth::trigger(const Impact &impact) {
   voice->a2 = r * r;
   voice->y1 = 0.0f;  // a stolen voice restarts from silence, so no voice ever exceeds its amp
   voice->y2 = 0.0f;
-  voice->noise = material.noiseExcite;
-  if (material.noiseExcite) {
+  voice->noise = noiseBurst;
+  if (noiseBurst) {
     // A burst of K random impulses adds up to about sqrt(K) of one.
     voice->exciteLeft = kNoiseExciteSamples;
     voice->excite = impulse / (kUniformNoiseRms * std::sqrt(static_cast<float>(kNoiseExciteSamples)));
@@ -170,7 +189,6 @@ void RainSynth::trigger(const Impact &impact) {
     voice->excite = impulse;
   }
   voice->samplesLeft = static_cast<uint16_t>(static_cast<uint32_t>(decaySamples) + voice->exciteLeft);
-  voice->serial = nextSerial_++;
 }
 
 void RainSynth::render(int16_t *mono, size_t frames) {
@@ -178,16 +196,22 @@ void RainSynth::render(int16_t *mono, size_t frames) {
     return;
   }
 
-  // Play half of what is waiting (at least one), spread across the block.
+  // Take half of what is waiting (at least one). The material plays up to its
+  // own cap as voices, spread across the block; the rest joins the noise bed.
   const uint32_t pending = head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_relaxed);
   uint32_t triggers = (pending + 1u) / 2u;
   if (triggers > kMaxTriggersPerBlock) {
     triggers = kMaxTriggersPerBlock;
   }
+  const uint32_t cap = materialAt(material_.load(std::memory_order_relaxed)).maxTriggersPerBlock;
+  uint32_t toBed = 0;
+  for (Impact skipped; triggers > cap && pop(skipped); --triggers) {
+    ++toBed;
+  }
   uint32_t triggered = 0;
 
-  const uint32_t overflow = overflow_.exchange(0, std::memory_order_acq_rel);
-  bedTarget_ = clampFloat(static_cast<float>(overflow) * (kBedGainCap / kBedFullOverflowPerBlock), 0.0f,
+  const uint32_t overflow = overflow_.exchange(0, std::memory_order_acq_rel) + toBed;
+  bedTarget_ = clampf(static_cast<float>(overflow) * (kBedGainCap / kBedFullOverflowPerBlock), 0.0f,
                           kBedGainCap);
 
   const uint32_t thunderRequests = thunderRequests_.load(std::memory_order_acquire);

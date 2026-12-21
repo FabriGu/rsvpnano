@@ -28,6 +28,12 @@ constexpr int kPegEndMarginCols = 6;  // no pegs in the first / last columns
 constexpr int kPegFirstRow = 3;
 constexpr int kPegWallGapRows = 2;    // free rows kept between a peg and a wall
 
+// Peg glow: one byte per peg slot, 255 when struck, faded by decayGlow().
+// Slot (x / kPegSpacingX, y / kPegSpacingY): every peg has its own.
+constexpr int kPegSlotCols = kCols / kPegSpacingX + 1;  // 41
+constexpr int kPegSlotRows = kRows / kPegSpacingY + 1;  // 15
+constexpr int kPegSlots = kPegSlotCols * kPegSlotRows;  // 615 bytes
+
 constexpr int kGrainCount = 2400;
 
 // --- Time ------------------------------------------------------------------
@@ -146,6 +152,16 @@ class SandSim {
   const Grain &grain(int i) const { return grains_[i]; }
   static bool pegAt(int x, int y);
   float meanX() const;
+
+  // Peg glow (0 for a cell that is not a peg). A Peg impact lights the peg it
+  // struck; Pile impacts light nothing.
+  static int glowSlot(int x, int y) { return (x / kPegSpacingX) * kPegSlotRows + y / kPegSpacingY; }
+  uint8_t pegGlow(int x, int y) const;
+  bool glowing() const { return glowing_; }  // any glow above 0
+  // Fades every glow by step (saturating). True while any glow is above 0.
+  bool decayGlow(uint8_t step);
+  // Lights the peg nearest a cell (a tap plucks it).
+  void glowNearest(int cellX, int cellY);
   uint32_t checksum() const;
 
  private:
@@ -159,7 +175,7 @@ class SandSim {
   bool canEnter(int x, int y, bool underDam) const {
     return isOpen(x, y) && (underDam || !damContains(x, y));
   }
-  void emitImpact(const Grain &grain, ImpactKind kind);
+  void emitImpact(const Grain &grain, ImpactKind kind, int struckX, int struckY);
 
   uint8_t *grid_ = nullptr;
   Grain *grains_ = nullptr;
@@ -171,6 +187,8 @@ class SandSim {
   uint32_t impactOverflow_ = 0;
   int moved_ = 0;
   int mobile_ = 0;
+  uint8_t pegGlow_[kPegSlots] = {};
+  bool glowing_ = false;
   bool damActive_ = false;
   int damX_ = 0;
   int damY_ = 0;

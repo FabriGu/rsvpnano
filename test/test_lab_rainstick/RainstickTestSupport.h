@@ -129,10 +129,15 @@ struct DamWatch {
 inline SandPalette testPalette() {
   SandPalette palette;
   palette.background = 0x0000;
-  palette.solid = 0x8410;
-  palette.grain[0] = 0xFFFF;
-  palette.grain[1] = 0xD69A;
-  palette.grain[2] = 0xAD55;
+  palette.wall = 0x8410;
+  palette.peg = 0x4208;
+  palette.pegGlow[0] = 0xFFFE;
+  palette.pegGlow[1] = 0xCE79;
+  palette.pegGlow[2] = 0x8C71;
+  palette.grainRest[0] = 0xDEFB;
+  palette.grainRest[1] = 0xB5B6;
+  palette.grainRest[2] = 0x94B2;
+  palette.grainMoving = 0xFFFF;
   palette.dam = 0x2104;
   return palette;
 }
