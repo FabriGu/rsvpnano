@@ -22,6 +22,16 @@ using namespace lab::ui;
 namespace str = lab::pager::strings;
 
 constexpr int kGapPx = 12;             // between neighbouring fields on one row
+constexpr int kRightFieldGapPx = 18;   // before a dim right-hand field (an age, a countdown)
+constexpr int kRowInsetPx = 6;         // a meter row's text inside its band
+// Lanes and the ask halves end 4 px above the footer rule.
+constexpr int kBodyContentBottom = kBodyBottom - 4;  // 142
+// The hero lane: text inset one margin inside its box.
+constexpr int kHeroTextX = 2 * kMarginX;                // 24
+constexpr int kHeroTextRight = kRightX - kMarginX;      // 616
+constexpr int kHeroLabelY = kBodyRowY0 + 10;            // 40
+constexpr int kHeroStatusY = kBodyRowY0 + 50;           // 80
+constexpr int kHeroNoteY = kBodyRowY0 + 4 * kRowPitch;  // 118, the last body row
 constexpr int kLinkDotPx = 10;
 constexpr int kBodyH = kBodyBottom - kBodyTop;
 constexpr int kGlyphH = kTinyGlyphHeight;
@@ -96,7 +106,7 @@ void drawFooter(DisplayManager &d, const Ink &c, const String &left, uint16_t le
   const int rightW = tinyW(d, d.canvasFitTinyText(right, kScreenW / 2 - kMarginX, kScaleBody));
   textRight(d, right, kRightX, kFooterTextY, rightColor);
   text(d, left, kMarginX, kFooterTextY, leftColor, kScaleBody,
-       kRightX - kMarginX - (rightW > 0 ? rightW + 18 : 0));
+       kRightX - kMarginX - (rightW > 0 ? rightW + kRightFieldGapPx : 0));
 }
 
 // A centred footer note in any colour (ui::footerNote is ink or accent only).
@@ -347,6 +357,62 @@ void card(DisplayManager &d, const PagerSession &session, const PagerNet &net,
 
 // --- Replay --------------------------------------------------------------------
 
+// One font and one size per replayed message, chosen when its replay starts
+// (the first frame of a message not seen before) and kept for every word, so
+// the ORP letter never moves.
+struct ReplayFit {
+  uint16_t id = 0;
+  uint32_t textHash = 0;
+  bool tiny = false;
+  int scale = kReplayScaleMin;          // tiny font
+  uint8_t serifPercent = 100;           // reader serif
+};
+
+uint32_t hashText(const char *text) {
+  uint32_t hash = 2166136261u;
+  for (const char *p = text; *p != '\0'; ++p) {
+    hash = (hash ^ static_cast<uint8_t>(*p)) * 16777619u;
+  }
+  return hash;
+}
+
+// The largest of kSerifPercents at which every word, its ORP letter's left
+// edge at kReplayAnchorX, stays inside kReplayLeftPx..kReplayRightPx; the
+// smallest when none does (the word is then shifted inside the margins).
+uint8_t replaySerifPercent(DisplayManager &d, const char *text) {
+  const size_t words = countWords(text);
+  char word[kWordBufferSize];
+  for (uint8_t pct : kSerifPercents) {
+    bool fits = d.canvasSerifLineHeight(pct) <= kReplayBodyBottom;
+    for (size_t i = 0; i < words && fits; ++i) {
+      wordAt(text, i, word, sizeof(word));
+      const String all(word);
+      const int left = kReplayAnchorX - d.canvasSerifTextWidth(all.substring(0, orpIndex(word)), pct);
+      fits = left >= kReplayLeftPx && left + d.canvasSerifTextWidth(all, pct) <= kReplayRightPx;
+    }
+    if (fits) {
+      return pct;
+    }
+  }
+  return kSerifPercents[sizeof(kSerifPercents) - 1];
+}
+
+const ReplayFit &replayFit(DisplayManager &d, const Message &message) {
+  static ReplayFit fit;
+  const uint32_t hash = hashText(message.text);
+  if (fit.id != message.id || fit.textHash != hash) {
+    fit.id = message.id;
+    fit.textHash = hash;
+    fit.tiny = allInTinySet(message.text);
+    if (fit.tiny) {
+      fit.scale = replayTinyScale(message.text);
+    } else {
+      fit.serifPercent = replaySerifPercent(d, message.text);
+    }
+  }
+  return fit;
+}
+
 void replay(DisplayManager &d, const PagerSession &session, uint32_t nowMs) {
   const Ink c = themeInk(d);
   const Presenter &presenter = session.presenter;
@@ -362,9 +428,9 @@ void replay(DisplayManager &d, const PagerSession &session, uint32_t nowMs) {
   const String prefix = all.substring(0, orp);
   const String focus = all.substring(orp, orp + 1);
   const String suffix = all.substring(orp + 1);
-  if (message != nullptr && allInTinySet(message->text)) {
-    // One scale for the whole message, so the ORP letter never moves.
-    const int scale = replayTinyScale(message->text);
+  const ReplayFit *fit = message != nullptr ? &replayFit(d, *message) : nullptr;
+  if (fit != nullptr && fit->tiny) {
+    const int scale = fit->scale;
     const int x = replayWordX(word, scale);
     const int y = (kReplayBodyBottom - kGlyphH * scale) / 2;
     const int advance = kTinyGlyphAdvance * scale;
@@ -372,8 +438,8 @@ void replay(DisplayManager &d, const PagerSession &session, uint32_t nowMs) {
     d.canvasTinyText(focus, x + static_cast<int>(prefix.length()) * advance, y, c.accent, scale);
     d.canvasTinyText(suffix, x + static_cast<int>(prefix.length() + focus.length()) * advance, y,
                      c.ink, scale);
-  } else if (!all.isEmpty()) {
-    const uint8_t pct = 100;
+  } else if (fit != nullptr && !all.isEmpty()) {
+    const uint8_t pct = fit->serifPercent;
     const int prefixW = d.canvasSerifTextWidth(prefix, pct);
     const int focusW = d.canvasSerifTextWidth(focus, pct);
     const int totalW = d.canvasSerifTextWidth(all, pct);
@@ -451,7 +517,7 @@ void fillLane(DisplayManager &d, const LaneInk &lane, int x, int y, int h) {
 void heroLane(DisplayManager &d, const Lane &lane, uint32_t nowMs) {
   const Ink c = themeInk(d);
   constexpr int kBoxY = bodyRowY(0);  // 30
-  constexpr int kBoxH = 142 - kBoxY;
+  constexpr int kBoxH = kBodyContentBottom - kBoxY;
   constexpr int kInset = 2;
   const int boxW = kRightX - kMarginX;
   outlineRect(d, kMarginX, kBoxY, boxW, kBoxH, kInset, c.dim);
@@ -459,10 +525,10 @@ void heroLane(DisplayManager &d, const Lane &lane, uint32_t nowMs) {
   fillLane(d, ink, kMarginX + kInset, kBoxY + kInset, kBoxH - 2 * kInset);
   char status[48];
   MeterBoard::formatStatus(lane, nowMs, status, sizeof(status));
-  text(d, lane.label, 24, 40, ink.text, kScaleHeadline, 616 - 24);
-  textRight(d, status, 616, 80, ink.text, kScaleDisplay);
-  text(d, lane.note, 24, 118, lane.state == LaneState::Done ? ink.text : c.dim, kScaleBody,
-       616 - 24);
+  text(d, lane.label, kHeroTextX, kHeroLabelY, ink.text, kScaleHeadline, kHeroTextRight - kHeroTextX);
+  textRight(d, status, kHeroTextRight, kHeroStatusY, ink.text, kScaleDisplay);
+  text(d, lane.note, kHeroTextX, kHeroNoteY, lane.state == LaneState::Done ? ink.text : c.dim,
+       kScaleBody, kHeroTextRight - kHeroTextX);
 }
 
 void rowLane(DisplayManager &d, const Lane &lane, int row, uint32_t nowMs) {
@@ -478,15 +544,15 @@ void rowLane(DisplayManager &d, const Lane &lane, int row, uint32_t nowMs) {
   }
   char status[48];
   MeterBoard::formatStatus(lane, nowMs, status, sizeof(status));
-  const int statusRight = kRightX - 6;
+  const int statusRight = kRightX - kRowInsetPx;
   textRight(d, status, statusRight, y, ink.text);
   String left = lane.label;
   if (lane.note[0] != '\0') {
     left += "  ";
     left += lane.note;
   }
-  text(d, left, kMarginX + 6, y, ink.text, kScaleBody,
-       statusRight - tinyW(d, status) - kGapPx - (kMarginX + 6));
+  text(d, left, kMarginX + kRowInsetPx, y, ink.text, kScaleBody,
+       statusRight - tinyW(d, status) - kGapPx - (kMarginX + kRowInsetPx));
 }
 
 void meters(DisplayManager &d, const PagerSession &session, const PagerNet &net, uint32_t nowMs) {
@@ -535,7 +601,7 @@ void ask(DisplayManager &d, const PagerSession &session, const PagerNet &net, ui
     core::formatCountdown(state.remainingSeconds(nowMs), buf, sizeof(buf));
     countdown = buf;
   }
-  const int questionW = kRightX - (countdown.isEmpty() ? 0 : tinyW(d, countdown) + 18) - kMarginX;
+  const int questionW = kRightX - (countdown.isEmpty() ? 0 : tinyW(d, countdown) + kRightFieldGapPx) - kMarginX;
   const size_t perLine = static_cast<size_t>(questionW / (kTinyGlyphAdvance * kScaleBody));
   const char *question = state.question();
   const size_t length = std::strlen(question);
@@ -555,7 +621,7 @@ void ask(DisplayManager &d, const PagerSession &session, const PagerNet &net, ui
     text(d, rest, kMarginX, bodyRowY(0), c.ink);
     halvesTop = bodyRowY(1);
   }
-  constexpr int kHalvesBottom = 142;
+  constexpr int kHalvesBottom = kBodyContentBottom;
   const int halvesH = kHalvesBottom - halvesTop;
 
   // While a tilt is held, its half fills from the outer edge toward the divider.

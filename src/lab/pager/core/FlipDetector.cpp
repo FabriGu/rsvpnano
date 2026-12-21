@@ -16,6 +16,13 @@ void FlipDetector::reset() {
   faceDown_ = false;
   timing_ = false;
   learnSign_ = 0;
+  tapSign_ = 0;
+}
+
+void FlipDetector::noteTap(float az) {
+  if (std::isfinite(az) && std::fabs(az) >= kZCalibrateMinG) {
+    tapSign_ = az > 0.0f ? 1 : -1;
+  }
 }
 
 int8_t FlipDetector::learn(float az, float highPassG, uint32_t tMs) {
@@ -27,7 +34,8 @@ int8_t FlipDetector::learn(float az, float highPassG, uint32_t tMs) {
     learnSinceMs_ = tMs;
     return 0;
   }
-  if (elapsedMs(tMs, learnSinceMs_) < kZLearnMs) {
+  // No tap with this side up yet: keep the stretch and wait for one.
+  if (elapsedMs(tMs, learnSinceMs_) < kZLearnMs || tapSign_ != sign) {
     return 0;
   }
   learnSign_ = 0;  // reported once; the caller configures it

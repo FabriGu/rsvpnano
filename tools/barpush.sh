@@ -31,6 +31,8 @@ CURL=(curl -4 -s -m 2 --connect-timeout 1)
 # minutes and is reported STALLED after 15.
 RUN_HEARTBEAT_S=240
 REPLY_TEXT=""
+QUIET=0  # 1: never post a desktop notification (bar hook)
+HOOK_STAMP=""
 
 usage() {
   sed -n '2,22s/^# \{0,1\}//p' "$0" >&2
@@ -39,7 +41,7 @@ usage() {
 # Letters, digits and - . _ ~ as they are, every other byte as %XX: right for
 # any text in any locale, and still readable in --dry-run.
 urlencode() {
-  printf '%s' "$1" | od -An -tx1 | tr -s ' \n' '  ' | awk '{
+  printf '%s' "$1" | od -An -v -tx1 | tr -s ' \n' '  ' | awk '{
     for (i = 1; i <= NF; i++) {
       n = index("0123456789abcdef", substr($i, 1, 1)) * 16 + index("0123456789abcdef", substr($i, 2, 1)) - 17
       if ((n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 45 || n == 46 || n == 95 || n == 126)
@@ -90,7 +92,7 @@ call() {
 # The bar did not answer: say so where a person will see it.
 unreachable() {
   echo "bar: $BAR_HOST unreachable: $1" >&2
-  if [ "$(uname)" = Darwin ] && command -v osascript >/dev/null 2>&1; then
+  if [ "$QUIET" = 0 ] && [ "$(uname)" = Darwin ] && command -v osascript >/dev/null 2>&1; then
     # The text travels in the environment, so nothing in it is read as AppleScript.
     BAR_NOTE="$1" osascript -e \
       'display notification (system attribute "BAR_NOTE") with title "bar (unreachable)"' \
@@ -317,13 +319,26 @@ json_field() {
   printf '%s' "$2" | tr -d '\n' | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"
 }
 
+# hook_lane ID STATE NOTE: sends the lane and remembers what it sent (and
+# when) in a stamp file, so tool events can tell whether the bar needs to hear
+# "running" again. The stamp is only a throttle: losing it costs one request.
+hook_lane() {
+  local id="$1" state="$2" note="$3"
+  meter_send "$id" "" "" "" "$note" "$state"
+  if [ "$DRY_RUN" = 0 ]; then
+    printf '%s %s\n' "$state" "$(date +%s)" >"$HOOK_STAMP" 2>/dev/null || true
+  fi
+}
+
 # A Claude Code hook (docs/lab/pager.md, "Coding agents"): one lane per project,
 # named after the working directory (or BAR_HOOK_ID). Never blocks the agent
 # for more than a request (2 s), except a permission question, which waits up
 # to 30 s for a tap and otherwise leaves the decision to the terminal. Always
-# exits 0: a hook that fails must not stop the agent.
+# exits 0 and never posts a desktop notification: a hook that fails must not
+# stop the agent, and one per tool call would be noise.
 cmd_hook() {
   local input="" event cwd tool id
+  QUIET=1
   if [ ! -t 0 ]; then
     input="$(cat)"
   fi
@@ -333,11 +348,31 @@ cmd_hook() {
   id="${BAR_HOOK_ID:-$(basename "${cwd:-agent}")}"
   id="$(printf '%s' "$id" | tr -cd 'A-Za-z0-9_-' | cut -c1-15)"
   id="${id:-agent}"
+  HOOK_STAMP="${TMPDIR:-/tmp}"
+  HOOK_STAMP="${HOOK_STAMP%/}/bar-hook-$id"
   case "$event" in
-    UserPromptSubmit) meter_send "$id" "" "" "" "WORKING" running ;;
-    Notification) meter_send "$id" "" "" "" "NEEDS YOU" waiting ;;
-    Stop) meter_send "$id" "" "" "" "YOUR TURN" waiting ;;
-    SessionEnd) meter_send "$id" "-1" "" "" "" "" ;;
+    UserPromptSubmit) hook_lane "$id" running WORKING ;;
+    Notification) hook_lane "$id" waiting "NEEDS YOU" ;;
+    Stop) hook_lane "$id" waiting "YOUR TURN" ;;
+    SessionEnd)
+      meter_send "$id" "-1" "" "" "" ""
+      [ "$DRY_RUN" = 1 ] || rm -f "$HOOK_STAMP" 2>/dev/null
+      ;;
+    PreToolUse | PostToolUse)
+      # The agent is working. Tell the bar when the lane is not running (a
+      # permission prompt answered in the terminal left it "NEEDS YOU") or
+      # once every RUN_HEARTBEAT_S, so a long turn is never grey, STALLED or
+      # dropped. Same state, so no chime; nothing at all on most tool calls.
+      local last="" since=0
+      if [ -r "$HOOK_STAMP" ]; then
+        read -r last since <"$HOOK_STAMP" 2>/dev/null || true
+      fi
+      case "$since" in '' | *[!0-9]*) since=0 ;; esac
+      if [ "$DRY_RUN" = 1 ] || [ "$last" != running ] ||
+        [ $(($(date +%s) - since)) -ge "$RUN_HEARTBEAT_S" ]; then
+        hook_lane "$id" running WORKING
+      fi
+      ;;
     PermissionRequest)
       local code=0
       cmd_ask -T 30 "$id: ${tool:-TOOL}?" ALLOW DENY || code=$?

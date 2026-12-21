@@ -10,6 +10,7 @@
 #include "lab/pager/core/AccessKey.h"
 #include "lab/pager/core/PagerText.h"
 #include "lab/pager/core/PagerTuning.h"
+#include "lab/pager/core/StatusJson.h"
 #include "text/LatinText.h"
 
 namespace lab::pager::api {
@@ -34,7 +35,7 @@ PagerNet *gNet = nullptr;
 // call stack, so their working buffers are static rather than on that stack.
 // They stamp everything with gSession->nowMs, the loop's one clock.
 char gText[kMaxMessageChars + 1];
-char gReply[1792];
+char gReply[kStatusReplyBytes];  // also /answer, /debug and the page
 
 bool storageByte(uint32_t codepoint, uint8_t &byte) {
   return LatinText::storageByteForCodepoint(codepoint, byte);
@@ -282,56 +283,18 @@ void handleStatus() {
   PagerSession &session = *gSession;
   const uint32_t nowMs = session.nowMs;
   TextBuf json(gReply, sizeof(gReply));
-  json.addf("{\"unread\":%u,\"waiting\":%u,\"view\":\"%s\",\"dnd\":%s,\"faceDown\":%s,",
-            static_cast<unsigned>(session.queue.unreadCount()),
-            static_cast<unsigned>(session.queue.pendingCount()), viewName(session.presenter.view()),
-            session.presenter.dnd() ? "true" : "false",
-            session.presenter.faceDown() ? "true" : "false");
-  json.addf("\"clock\":%s,\"log\":\"%s\",\"meters\":[", lab::clock::valid() ? "true" : "false",
-            log::statusText());
-  for (size_t i = 0; i < kMaxMeters; ++i) {
-    const Lane *lane = session.meters.displayLane(i);
-    if (lane == nullptr) {
-      break;
-    }
-    json.add(i == 0 ? "{\"id\":" : ",{\"id\":");
-    json.addJsonString(lane->id);
-    json.add(",\"label\":");
-    json.addJsonString(lane->label);
-    json.add(",\"note\":");
-    json.addJsonString(lane->note);
-    json.addf(",\"state\":\"%s\",\"elapsedS\":%lu,\"stale\":%s", laneStateName(lane->state),
-              static_cast<unsigned long>(MeterBoard::elapsedSeconds(*lane, nowMs)),
-              MeterBoard::isStale(*lane, nowMs) ? "true" : "false");
-    if (lane->determinate) {
-      json.addf(",\"v\":%.3f,\"max\":%.3f,\"percent\":%d", static_cast<double>(lane->value),
-                static_cast<double>(lane->max), MeterBoard::percent(*lane));
-      uint32_t eta = 0;
-      if (MeterBoard::etaSeconds(*lane, nowMs, eta)) {
-        json.addf(",\"etaS\":%lu", static_cast<unsigned long>(eta));
-      }
-    }
-    json.add("}");
-  }
-  json.add("],\"ask\":");
-  const AskState &ask = session.ask;
-  if (ask.status() == AskStatus::None) {
-    json.add("null");
-  } else {
-    json.addf("{\"id\":%u,\"state\":\"%s\",\"remainingS\":%lu,\"q\":", static_cast<unsigned>(ask.id()),
-              askStatusName(ask.status()), static_cast<unsigned long>(ask.remainingSeconds(nowMs)));
-    json.addJsonString(ask.question());
-    json.add(",\"a\":");
-    json.addJsonString(ask.option(0));
-    json.add(",\"b\":");
-    json.addJsonString(ask.option(1));
-    json.add(",\"answer\":");
-    json.addJsonString(ask.answer());
-    json.add("}");
-  }
-  json.add("}");
+  StatusHeader header;
+  header.unread = static_cast<unsigned>(session.queue.unreadCount());
+  header.waiting = static_cast<unsigned>(session.queue.pendingCount());
+  header.view = viewName(session.presenter.view());
+  header.dnd = session.presenter.dnd();
+  header.faceDown = session.presenter.faceDown();
+  header.clock = lab::clock::valid();
+  header.log = log::statusText();
+  writeStatusJson(json, header, session.meters, session.ask, nowMs);
   if (json.truncated()) {
-    // Cannot happen with the field limits in PagerTuning.h; never send half a document.
+    // Cannot happen: kStatusReplyBytes covers the worst case (host-tested);
+    // never send half a document.
     gServer->send(500, kTextPlain, "status did not fit its buffer");
     return;
   }

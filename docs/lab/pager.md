@@ -23,8 +23,9 @@ name (`rsvp-bar.local`) and its IP address. The address is always shown because
 | leave a normal card alone for 45 s | it folds into the idle screen's `N NEW` (still unread); urgent cards never fold |
 | pick the bar up | same as a tap on a long unread card; restarts the 45 s |
 | tap the idle screen while it says `N NEW` | the list, on the newest message (a quick, deliberate tap) |
-| swipe up or down | the list: the last 20 messages (tap one to replay), then `Do not disturb`, `Auto-start`, `Clear all`, `Back` |
+| swipe up or down | the list: the last 20 messages (tap one to replay), then `Do not disturb`, `Auto-start`, `Clear all`, `Face-down: learn again`, `Back` |
 | tap a toggle / `Clear all` in the list | needs a quick tap; `Clear all` asks `Tap to clear - swipe to cancel` for 6 s |
+| tap `Face-down: learn again` | forgets `pg_zsign` (learned the wrong way up, or a new board); it is learned again as below |
 | tap the meter screen | clears finished, failed and stale lanes |
 | lay it face-down | do not disturb: backlight off, no sound, touch ignored, messages wait |
 | turn it face-up | a chime if anything waited (a tick if not); urgent cards first, everything else in `N NEW` |
@@ -62,7 +63,7 @@ do-not-disturb is on.
   `N NEW` as large as fits, else the local time, else `NOTHING NEW`. The
   footer rotates every 4 s through the newest message and its age, the
   address and every degraded note (`NO SD CARD - HISTORY NOT SAVED`,
-  `NO SPEAKER - WATCH THE SCREEN`, `LEAVE ME FLAT TO LEARN FACE-DOWN`, ...).
+  `NO SPEAKER - WATCH THE SCREEN`, `LAY ME FLAT, SCREEN UP, AND TAP`, ...).
 - **Card:** title (or `MESSAGE` / `URGENT`) top left; the text as large as
   fits on one or two lines; `TAP TO READ - N MORE WORDS`, `TAP TO CLEAR` or
   `TAP TO CLOSE` and the age (or `+N WAITING`) below. Urgent cards pulse
@@ -159,10 +160,18 @@ come from the environment.
 after the working directory (letters, digits, `_` and `-`, 15 characters;
 `BAR_HOOK_ID` overrides it). `UserPromptSubmit` -> running `WORKING`;
 `Notification` -> waiting `NEEDS YOU`; `Stop` -> waiting `YOUR TURN`;
-`SessionEnd` -> the lane is removed. `PermissionRequest` asks on the bar
-(`<ID>: <TOOL>?`, `ALLOW` / `DENY`, 30 s): a tap prints the matching
-`hookSpecificOutput.decision` JSON; no answer prints nothing and the terminal
-asks as usual. It always exits 0, and every request is capped at 2 s.
+`SessionEnd` -> the lane is removed. `PreToolUse` / `PostToolUse` -> running
+`WORKING` again, but only when the lane is not running (a permission prompt
+answered in the terminal left it `NEEDS YOU`, and the `YOUR TURN` chime needs
+a running -> waiting change) or every 4 minutes as a heartbeat, so a long turn
+is never greyed, reported `STALLED` or dropped; most tool calls send nothing.
+What was last sent is remembered in `$TMPDIR/bar-hook-<ID>`. (The spec maps
+every other event to nothing; the tool events are the one deliberate
+addition.) `PermissionRequest` asks on the bar (`<ID>: <TOOL>?`, `ALLOW` /
+`DENY`, 30 s): a tap prints the matching `hookSpecificOutput.decision` JSON;
+no answer prints nothing and the terminal asks as usual. It always exits 0,
+every request is capped at 2 s, and it never posts a desktop notification
+(an unreachable bar would otherwise notify on every permission question).
 
 ```json
 { "hooks": {
@@ -170,13 +179,15 @@ asks as usual. It always exits 0, and every request is capped at 2 s.
   "Notification":     [ { "hooks": [ { "type": "command", "command": "/path/to/tools/barpush.sh hook" } ] } ],
   "Stop":             [ { "hooks": [ { "type": "command", "command": "/path/to/tools/barpush.sh hook" } ] } ],
   "SessionEnd":       [ { "hooks": [ { "type": "command", "command": "/path/to/tools/barpush.sh hook" } ] } ],
+  "PreToolUse":       [ { "hooks": [ { "type": "command", "command": "/path/to/tools/barpush.sh hook" } ] } ],
+  "PostToolUse":      [ { "hooks": [ { "type": "command", "command": "/path/to/tools/barpush.sh hook" } ] } ],
   "PermissionRequest": [ { "matcher": "Bash", "hooks": [
     { "type": "command", "command": "/path/to/tools/barpush.sh hook", "timeout": 45 } ] } ]
 } }
 ```
 
 Leave `PermissionRequest` out if a question on the bar for every Bash call is
-too much; the other four only move the lane. Check what it sends with
+too much; the others only move the lane. Check what it sends with
 `printf '{"hook_event_name":"Stop","cwd":"/x/rsvpnano"}' | barpush.sh --dry-run hook`.
 
 ### Snippets
@@ -229,8 +240,14 @@ class BarTqdm(tqdm):
   history is not saved.
 - `/config/pager.conf`: optional `key=` line (see above).
 - Preference `pg_zsign`: which way the accelerometer's Z axis points out of
-  the screen (+1 / -1), learned silently the first time the bar lies flat and
-  still for 5 s with the Pager open (erase the pref to learn it again). Preference `lab_boot` = `pager` is the
+  the screen (+1 / -1), learned the first time the bar lies flat and still
+  for 5 s with the Pager open, once a tap on the screen made lying flat the
+  same way up has shown which side is up. Without that tap nothing is learned,
+  so a bar left face-down can never learn the wrong side. `Face-down: learn
+  again` in the list forgets it. The footer asks `LAY ME FLAT, SCREEN UP, AND
+  TAP` (the v1 prompt) rather than the v2 spec's `LAY ME FLAT TO LEARN
+  FACE-DOWN`: that wording does not say which side is up, and learning now
+  needs the tap. Preference `lab_boot` = `pager` is the
   `Auto-start` row. Tilt direction uses `lab_xflip` from Lab > Motion check.
 
 ## First-flash checklist
@@ -242,9 +259,10 @@ Owner-run: none of this has been done on a device yet.
 2. Open the Pager. Expect `CONNECTING` with dots, then the idle screen with
    name and IP. From a computer: `curl http://<ip>/debug` (then try
    `rsvp-bar.local`).
-3. Leave it flat on the desk, screen up, for 5 s; `/debug flip_z_sign` then
-   shows `1` or `-1`, and the footer stops saying
-   `LEAVE ME FLAT TO LEARN FACE-DOWN`.
+3. Lay it flat on the desk, screen up, tap the screen once and leave it for
+   5 s; `/debug flip_z_sign` then shows `1` or `-1`, and the footer stops
+   saying `LAY ME FLAT, SCREEN UP, AND TAP`. Face-down for 5 s without a tap
+   must leave it unset.
 4. `bar say hi` -> chime and card; leave it 45 s -> it folds into `1 NEW`.
    `bar say the nightly build finished without any errors today` -> card with
    `TAP TO READ - N MORE WORDS`; tap or pick up -> word replay.
@@ -275,9 +293,9 @@ Sounds are the shared Lab cue palette (`lab/core/Cues.h`); the tap guard
 | --- | --- | --- |
 | a knock on the desk starts the replay | raise `kRaiseG` or `kRaiseHoldMs` | 0.25 g, 80 ms |
 | picking it up does nothing | lower `kRaiseG` / `kRaiseHoldMs` | |
-| goes dark when merely tilted / never goes dark | `kFlipThresholdG`, `kFlipHoldMs` (and re-learn `pg_zsign`: erase the pref) | 0.75 g, 400 ms |
+| goes dark when merely tilted / never goes dark | `kFlipThresholdG`, `kFlipHoldMs` (and re-learn `pg_zsign`: `Face-down: learn again` in the list) | 0.75 g, 400 ms |
 | flickers between dark and lit at an angle | widen the gap between `kFlipThresholdG` and `kFlipExitG` | 0.75 / 0.50 |
-| never learns face-down on a flat desk | lower `kZCalibrateMinG` or `kZLearnMs` | 0.80 g, 5 s |
+| never learns face-down on a flat desk | tap the screen while it lies flat; then lower `kZCalibrateMinG` or `kZLearnMs` | 0.80 g, 5 s |
 | tilt answers too eagerly / not at all | `kTiltAnswerG`, `kTiltAnswerHoldMs`, `kTiltLevelG` | 0.35 g, 500 ms, 0.15 g |
 | tilt picks the wrong side | flip the axis in Lab > Motion check | |
 | chimes too often / too rarely | `kChimeMinGapMs`, `kUrgentChimeMinGapMs` | 10 s, 3 s |
@@ -307,3 +325,6 @@ Sounds are the shared Lab cue palette (`lab/core/Cues.h`); the tap guard
   firmware does not tell a mode whether it is charging.
 - Ages (`2M AGO`) for messages from an earlier session need a set clock; the
   Pager sets it from the network once per session when it can.
+- Durations use the 32-bit `millis()` clock: spans up to ~49.7 days are
+  right; a stamp older than that wraps (a chime gap or a dim timer may then
+  read wrong once). A stamp up to ~65 s in the future counts as "now".

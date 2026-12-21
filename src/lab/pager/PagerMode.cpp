@@ -41,7 +41,6 @@ using namespace lab::pager;
 namespace str = lab::pager::strings;
 
 constexpr const char *kModeId = "pager";
-constexpr const char *kPrefZSign = "pg_zsign";  // char: sign of az with the screen up, 0 = unknown
 constexpr uint32_t kConnectRedrawMs = 1000;     // the CONNECTING dots
 
 WebServer gServer(kHttpPort);
@@ -93,6 +92,9 @@ class PagerMode final : public Mode {
     gSession.queue.clear();
     gSession.meters.clear();
     gSession.ask.reset();
+    // Now, not only after connecting: a notice shown on the way out below
+    // must not inherit the last session's face-down (it would drop every tap).
+    gSession.presenter.reset(millis());
     gSession.accessKey[0] = '\0';
     gSession.haveSample = false;
     gSession.clockWrittenToRtc = false;
@@ -163,6 +165,7 @@ class PagerMode final : public Mode {
     gSession.presenter.reset(startMs);
     lastRevision_ = 0;
     lastView_ = View::Idle;
+    lastCardId_ = 0;
     tapGuard_.screenChanged(startMs);
     lastRenderMs_ = startMs;
     lastOnline_ = false;
@@ -221,8 +224,13 @@ class PagerMode final : public Mode {
     }
 
     const View view = presenter.view();
-    if (view != lastView_) {
+    // A card replaced by the next one (a tap clears it, this pass's tick
+    // promotes the next) is a new screen too, though the view is Card both times.
+    const Message *shownCard = view == View::Card ? presenter.card() : nullptr;
+    const uint16_t cardId = shownCard != nullptr ? shownCard->id : 0;
+    if (view != lastView_ || cardId != lastCardId_) {
       lastView_ = view;
+      lastCardId_ = cardId;
       screenChanged(nowMs);
     }
     if (gNet.online() != lastOnline_) {
@@ -253,7 +261,7 @@ class PagerMode final : public Mode {
     }
     const uint32_t nowMs = millis();
     Presenter &presenter = gSession.presenter;
-    if (presenter.faceDown()) {
+    if (presenter.faceDown() && stage_ != Stage::Leaving) {
       tracker_.cancel();  // a panel lying on the desk can ghost-touch
       return;
     }
@@ -280,6 +288,9 @@ class PagerMode final : public Mode {
       return;
     }
     const core::TouchGesture gesture = tracker_.release(event.x, event.y, nowMs);
+    if (gesture.isTap && gSession.haveSample) {
+      gSession.flip.noteTap(gSession.lastSample.az);  // a tapped screen faces up
+    }
     if (stage_ == Stage::Leaving) {
       if (gesture.isTap && !exitRequested_) {
         exitRequested_ = true;  // the notice stays until it is read
@@ -498,7 +509,7 @@ class PagerMode final : public Mode {
     presenter.onTilt(gSession.lastLongAxisG, nowMs);
   }
 
-  // Silent learning: the bar lay flat and still for kZLearnMs, screen up.
+  // The bar lay flat and still for kZLearnMs, the side up it was tapped on.
   void learnZ(Host &host, int8_t sign) {
     if (sign == 0) {
       return;
@@ -621,6 +632,7 @@ class PagerMode final : public Mode {
   core::TouchTracker tracker_;
   core::TapGuard tapGuard_;
   View lastView_ = View::Idle;
+  uint16_t lastCardId_ = 0;  // the card on screen, 0 = none
   PagerHistory history_;
 
   bool forceRender_ = false;

@@ -22,8 +22,9 @@ constexpr uint32_t kRaiseStaleGapMs = 500;    // sample gap that restarts the fi
 constexpr float kFlipThresholdG = 0.75f;      // az * sign below -this = face-down
 constexpr float kFlipExitG = 0.50f;           // az * sign above -this = face-up again
 constexpr uint32_t kFlipHoldMs = 400;
-// Silent Z learning: |az| at least this, high-pass under kRaiseG / 2, held
-// for kZLearnMs, means "lying flat, screen up": its sign becomes pg_zsign.
+// Z learning: |az| at least this, high-pass under kRaiseG / 2, held for
+// kZLearnMs, after a tap made lying flat the same way up, means "lying flat,
+// screen up": its sign becomes pg_zsign.
 constexpr float kZCalibrateMinG = 0.80f;
 constexpr uint32_t kZLearnMs = 5000;
 constexpr float kTiltAnswerG = 0.35f;         // long-axis gravity that counts as a tilt

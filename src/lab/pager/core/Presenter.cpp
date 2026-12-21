@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "lab/pager/core/Elapsed.h"
+#include "lab/pager/core/PagerStrings.h"
 #include "lab/pager/core/PagerText.h"
 
 namespace lab::pager {
@@ -219,13 +220,13 @@ void Presenter::postLaneResult(const Lane &lane, MeterEvent event, uint32_t nowM
   formatDuration(MeterBoard::elapsedSeconds(lane, nowMs), duration, sizeof(duration));
   char text[kMaxLabelChars + kMaxNoteChars + 24];
   if (event == MeterEvent::Done) {
-    std::snprintf(text, sizeof(text), "%s DONE IN %s", lane.label, duration);
+    std::snprintf(text, sizeof(text), strings::kLaneDoneLine, lane.label, duration);
   } else if (lane.note[0] != '\0') {
-    std::snprintf(text, sizeof(text), "%s FAILED - %s", lane.label, lane.note);
+    std::snprintf(text, sizeof(text), strings::kLaneFailedNoteLine, lane.label, lane.note);
   } else {
-    std::snprintf(text, sizeof(text), "%s FAILED - AFTER %s", lane.label, duration);
+    std::snprintf(text, sizeof(text), strings::kLaneFailedAfterLine, lane.label, duration);
   }
-  postMessage(Priority::Quiet, "METER", text, nowMs, epoch);
+  postMessage(Priority::Quiet, strings::kMeter, text, nowMs, epoch);
 }
 
 // ---------------------------------------------------------------------------
@@ -348,7 +349,9 @@ void Presenter::onTap(int x, uint32_t nowMs) {
       break;
     }
     case View::Meters:
+      // Ticks whether or not anything was finished: the tap was heard.
       meters_.clearInactive(nowMs);
+      feedback(Cue::Tick);
       break;
     case View::Idle:
     case View::Dark:
@@ -513,9 +516,9 @@ void Presenter::tickMeters(uint32_t nowMs, uint32_t nowEpoch) {
   }
   if (meterTick.stalledLane >= 0) {
     char text[kMaxLabelChars + 16];
-    std::snprintf(text, sizeof(text), "%s STALLED",
+    std::snprintf(text, sizeof(text), strings::kLaneStalledLine,
                   meters_.lane(static_cast<size_t>(meterTick.stalledLane)).label);
-    postMessage(Priority::Quiet, "METER", text, nowMs, nowEpoch);
+    postMessage(Priority::Quiet, strings::kMeter, text, nowMs, nowEpoch);
   }
 }
 

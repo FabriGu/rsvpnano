@@ -9,6 +9,7 @@
 #include "lab/pager/core/AccessKey.h"
 #include "lab/pager/core/AskState.h"
 #include "lab/pager/core/ChimeLimiter.h"
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/FlipDetector.h"
 #include "lab/pager/core/MessageQueue.h"
 #include "lab/pager/core/MeterBoard.h"
@@ -18,6 +19,7 @@
 #include "lab/pager/core/Presenter.h"
 #include "lab/pager/core/ReconnectTimer.h"
 #include "lab/pager/core/SampleWatchdog.h"
+#include "lab/pager/core/StatusJson.h"
 #include "lab/pager/core/WordPacer.h"
 
 // Host self-check for the Pager's Arduino-free logic (src/lab/pager/core).
@@ -1255,6 +1257,7 @@ void test_flip_respects_the_stored_sign() {
 void test_z_learn_5s_flat_still() {
   FlipDetector flip;
   TEST_ASSERT_EQUAL_UINT32(5000, kZLearnMs);
+  flip.noteTap(-0.98f);  // tapped lying flat: this side is up
   // Flat and still for just under 5 s: nothing yet.
   uint32_t t = 0;
   for (; t < kZLearnMs; t += kSampleMs) {
@@ -1270,6 +1273,7 @@ void test_z_learn_5s_flat_still() {
 
   // Moving (high-pass at kRaiseG / 2 or more) or not flat restarts the clock.
   FlipDetector moving;
+  moving.noteTap(0.97f);
   t = 0;
   for (int round = 0; round < 4; ++round) {
     for (uint32_t end = t + 4000; t < end; t += kSampleMs) {
@@ -1287,6 +1291,7 @@ void test_z_learn_5s_flat_still() {
   TEST_ASSERT_EQUAL_INT8(1, learned);
   // A sign that flips mid-stretch is a new stretch; NAN is not flat.
   FlipDetector flipping;
+  flipping.noteTap(-0.97f);
   for (t = 0; t < 4000; t += kSampleMs) {
     flipping.learn(0.97f, 0.0f, t);
   }
@@ -1300,6 +1305,125 @@ void test_z_learn_5s_flat_still() {
   for (t = 0; t < 2 * kZLearnMs; t += kSampleMs) {
     TEST_ASSERT_EQUAL_INT8(0, done.learn(-0.98f, 0.0f, t));
   }
+}
+
+void test_z_learn_needs_a_tap_screen_up() {
+  // Nobody touched it: lying face-down (or up) for a minute learns nothing.
+  FlipDetector untouched;
+  uint32_t t = 0;
+  for (; t < 60000; t += kSampleMs) {
+    TEST_ASSERT_EQUAL_INT8(0, untouched.learn(0.98f, 0.01f, t));
+  }
+  // A tap held at an angle says nothing about which side is up.
+  untouched.noteTap(0.5f);
+  for (uint32_t end = t + 2 * kZLearnMs; t < end; t += kSampleMs) {
+    TEST_ASSERT_EQUAL_INT8(0, untouched.learn(0.98f, 0.01f, t));
+  }
+
+  // Tapped screen up, then turned over within 5 s: the face-down side is
+  // never learned, however long it lies there.
+  FlipDetector turned;
+  turned.noteTap(-0.98f);
+  for (t = 0; t < 60000; t += kSampleMs) {
+    TEST_ASSERT_EQUAL_INT8(0, turned.learn(0.98f, 0.01f, t));
+  }
+  // Turned back screen up: that side matches the tap and is learned.
+  int8_t learned = 0;
+  for (uint32_t end = t + kZLearnMs + 100; t < end && learned == 0; t += kSampleMs) {
+    learned = turned.learn(-0.98f, 0.01f, t);
+  }
+  TEST_ASSERT_EQUAL_INT8(-1, learned);
+
+  // A tap in the middle of a stretch counts: the stretch needs no restart.
+  FlipDetector late;
+  for (t = 0; t < 8000; t += kSampleMs) {
+    TEST_ASSERT_EQUAL_INT8(0, late.learn(0.97f, 0.01f, t));
+  }
+  late.noteTap(0.97f);
+  TEST_ASSERT_EQUAL_INT8(1, late.learn(0.97f, 0.01f, t));
+  // reset() (a new session) forgets the tap.
+  FlipDetector fresh;
+  fresh.noteTap(0.97f);
+  fresh.reset();
+  for (t = 0; t < 2 * kZLearnMs; t += kSampleMs) {
+    TEST_ASSERT_EQUAL_INT8(0, fresh.learn(0.97f, 0.01f, t));
+  }
+}
+
+void test_elapsed_reads_weeks_and_tolerates_small_future_stamps() {
+  TEST_ASSERT_EQUAL_UINT32(0, elapsedMs(1000, 1000));
+  TEST_ASSERT_EQUAL_UINT32(500, elapsedMs(1000, 500));
+  TEST_ASSERT_EQUAL_UINT32(0, elapsedMs(1000, 1001));   // stamped a moment later: now
+  TEST_ASSERT_EQUAL_UINT32(0, elapsedMs(1000, 61000));  // a minute "ahead": still now
+  TEST_ASSERT_EQUAL_UINT32(0x200u, elapsedMs(0x100u, 0xFFFFFF00u));  // across the wrap
+  // 25 and 40 days: real ages, not "just now".
+  const uint32_t day = 86400000u;
+  TEST_ASSERT_EQUAL_UINT32(25u * day, elapsedMs(25u * day + 7u, 7u));
+  TEST_ASSERT_EQUAL_UINT32(40u * day, elapsedMs(40u * day + 7u, 7u));
+
+  // A message after 25 quiet days chimes; the gap check does not see it as fresh.
+  ChimeLimiter limiter;
+  TEST_ASSERT_TRUE(limiter.onMessage(false, 1000).chime);
+  const ChimeDecision later = limiter.onMessage(false, 1000 + 25u * day);
+  TEST_ASSERT_TRUE(later.chime);
+  TEST_ASSERT_FALSE(later.burst);
+  TEST_ASSERT_TRUE(limiter.onMessage(true, 2000).chime);
+  TEST_ASSERT_TRUE(limiter.onMessage(true, 2000 + 25u * day).chime);
+}
+
+void test_status_json_worst_case_fits() {
+  // Every text field at its limit and every byte escaped as \u00XX (folded
+  // Latin-1), five determinate lanes with huge numbers and an ETA, and the
+  // longest answered question.
+  char id[kMaxIdChars + 1];
+  char label[kMaxLabelChars + 1];
+  char note[kMaxNoteChars + 1];
+  std::memset(id, '\xE9', kMaxIdChars);
+  std::memset(label, '\xE9', kMaxLabelChars);
+  std::memset(note, '\xE9', kMaxNoteChars);
+  id[kMaxIdChars] = label[kMaxLabelChars] = note[kMaxNoteChars] = '\0';
+  MeterBoard board;
+  const uint32_t now = 0xF0000000u;
+  for (size_t i = 0; i < kMaxMeters; ++i) {
+    id[0] = static_cast<char>(0xC0 + i);  // distinct ids
+    for (int step = 1; step <= 2; ++step) {
+      MeterUpdate update;
+      update.id = id;
+      update.label = label;
+      update.note = note;
+      update.hasValue = true;
+      update.value = 1.0e37f * static_cast<float>(step);
+      update.hasMax = true;
+      update.max = 3.0e38f;
+      TEST_ASSERT_TRUE(board.update(update, now - 4000u + static_cast<uint32_t>(step) * 1000u).outcome !=
+                       MeterOutcome::Invalid);
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT32(kMaxMeters, board.count());
+  char question[kMaxQuestionChars + 1];
+  char option[kMaxOptionChars + 1];
+  std::memset(question, '\xE9', kMaxQuestionChars);
+  std::memset(option, '\xE9', kMaxOptionChars);
+  question[kMaxQuestionChars] = option[kMaxOptionChars] = '\0';
+  AskState ask;
+  TEST_ASSERT_TRUE(ask.begin(question, option, option, 120, now) != 0);
+  TEST_ASSERT_TRUE(ask.answer(1));
+  StatusHeader header;
+  header.unread = 65535;
+  header.waiting = 65535;
+  header.view = "meters";
+  header.dnd = header.faceDown = true;
+  header.log = "write failed";
+
+  static char buffer[kStatusReplyBytes];
+  TextBuf json(buffer, sizeof(buffer));
+  writeStatusJson(json, header, board, ask, now);
+  TEST_ASSERT_FALSE(json.truncated());
+  TEST_ASSERT_NOT_NULL(std::strstr(json.c_str(), "\"etaS\":"));
+  TEST_ASSERT_NOT_NULL(std::strstr(json.c_str(), "\"max\":3e+38"));
+  TEST_ASSERT_EQUAL_CHAR('}', json.c_str()[json.length() - 1]);
+  // Headroom for a field limit raised a little later.
+  TEST_ASSERT_TRUE(json.length() + 256 < sizeof(buffer));
 }
 
 void test_raise_fires_on_pick_up_not_on_a_knock() {
@@ -1624,6 +1748,13 @@ void test_failed_lane_sticks_until_tap() {
   rig.tap();
   TEST_ASSERT_EQUAL_UINT(0, rig.meters.count());
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+  TEST_ASSERT_EQUAL_INT(1, rig.ticks);  // the tap is acknowledged
+  // A tap with nothing to clear still ticks.
+  rig.meter(stateUpdate("train", LaneState::Running));
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Meters);
+  rig.tap();
+  TEST_ASSERT_EQUAL_UINT(1, rig.meters.count());
+  TEST_ASSERT_EQUAL_INT(2, rig.ticks);
 }
 
 // ---------------------------------------------------------------------------
@@ -2617,6 +2748,9 @@ int main(int, char **) {
   RUN_TEST(test_flip_needs_the_hold_time);
   RUN_TEST(test_flip_respects_the_stored_sign);
   RUN_TEST(test_z_learn_5s_flat_still);
+  RUN_TEST(test_z_learn_needs_a_tap_screen_up);
+  RUN_TEST(test_elapsed_reads_weeks_and_tolerates_small_future_stamps);
+  RUN_TEST(test_status_json_worst_case_fits);
   RUN_TEST(test_raise_fires_on_pick_up_not_on_a_knock);
   RUN_TEST(test_raise_ignores_a_gap_in_the_stream);
 

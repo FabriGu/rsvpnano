@@ -19,6 +19,8 @@ constexpr char kOn[] = "On";
 constexpr char kOff[] = "Off";
 constexpr char kRowClearAll[] = "Clear all";
 constexpr char kRowConfirmClear[] = "Tap to clear - swipe to cancel";
+constexpr char kRowRelearn[] = "Face-down: learn again";
+constexpr char kRowNotLearned[] = "Face-down: lay flat, tap";
 constexpr char kRowBack[] = "Back";
 constexpr char kUrgentMark[] = "! ";
 constexpr char kAgeSeparator[] = " - ";
@@ -34,6 +36,10 @@ String PagerHistory::dndRow(const PagerSession &session) const {
   return String(kRowDnd) + (session.presenter.manualDnd() ? kOn : kOff);
 }
 
+String PagerHistory::faceDownRow(const PagerSession &session) const {
+  return session.flip.calibrated() ? kRowRelearn : kRowNotLearned;
+}
+
 String PagerHistory::autoStartRow(Host &host) const {
   return String(kRowAutoStart) + (autoStartOn(host, modeId_) ? kOn : kOff);
 }
@@ -41,7 +47,7 @@ String PagerHistory::autoStartRow(Host &host) const {
 void PagerHistory::open(Host &host, PagerSession &session, const char *modeId, uint32_t nowMs) {
   modeId_ = modeId;
   std::vector<String> items;
-  items.reserve(kHistorySize + 4);
+  items.reserve(kHistorySize + 5);
   messageRows_ = 0;
   for (size_t i = 0; i < kHistorySize; ++i) {
     const Message *message = session.queue.newest(i);
@@ -64,6 +70,7 @@ void PagerHistory::open(Host &host, PagerSession &session, const char *modeId, u
   items.push_back(dndRow(session));
   items.push_back(autoStartRow(host));
   items.push_back(kRowClearAll);
+  items.push_back(faceDownRow(session));
   items.push_back(kRowBack);
   session.presenter.historyOpened();  // everything listed counts as read
   menu_.setItems(std::move(items), 0);
@@ -121,7 +128,7 @@ PagerHistory::Result PagerHistory::onTouch(Host &host, PagerSession &session,
     return Result::Replay;
   }
   const size_t option = row - messageRows_;
-  if (option == 3) {
+  if (option == 4) {
     return Result::Close;  // Back
   }
   if (!core::isDeliberateTap(gesture)) {
@@ -139,6 +146,24 @@ PagerHistory::Result PagerHistory::onTouch(Host &host, PagerSession &session,
       host.setAutoOpenOnBoot(autoStartOn(host, modeId_) ? nullptr : modeId_);
       menu_.setItem(row, autoStartRow(host));  // re-read: shows what was really saved
       presenter.feedback(core::Cue::Confirm);
+      break;
+    case 3:
+      // Forget which way is up (learned wrong, or the board was swapped):
+      // the next flat, still stretch after a screen-up tap learns it again.
+      cancelConfirm(host);
+      if (session.flip.calibrated()) {
+        if (host.prefs().putChar(kPrefZSign, 0) == 0) {
+          Serial.println("[pager] could not clear pg_zsign; it comes back at the next entry");
+        }
+        session.flip.reset();
+        session.flip.configure(0);
+        presenter.setFaceDown(false, nowMs);
+        Serial.println("[pager] z sign forgotten; learning again");
+        presenter.feedback(core::Cue::Confirm);
+      } else {
+        presenter.feedback(core::Cue::Tick);
+      }
+      menu_.setItem(row, faceDownRow(session));
       break;
     case 2:
     default:

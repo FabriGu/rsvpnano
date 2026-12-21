@@ -12,6 +12,8 @@
 
 namespace lab::pager {
 
+constexpr const char *kPrefZSign = "pg_zsign";  // char: sign of az with the screen up, 0 = unknown
+
 // Everything one Pager session knows, shared by the mode (which feeds it from
 // the sensors and draws it) and the HTTP handlers (which feed it from the
 // network and report it). One static instance; main loop only.

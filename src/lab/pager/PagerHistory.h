@@ -9,7 +9,8 @@
 #include "lab/pager/PagerSession.h"
 
 // The options and history list (a vertical swipe opens it): messages newest
-// first, then "Do not disturb", "Auto-start", "Clear all" and "Back". It opens
+// first, then "Do not disturb", "Auto-start", "Clear all", "Face-down" (learn
+// which side is up again) and "Back". It opens
 // on the newest message. Toggles and "Clear all" need a deliberate tap (the
 // ListMenu cannot say how long a tap was, so a tracker watches the same
 // touches); "Clear all" asks once more for kConfirmTimeoutMs.
@@ -37,6 +38,7 @@ class PagerHistory {
  private:
   String dndRow(const PagerSession &session) const;
   String autoStartRow(Host &host) const;
+  String faceDownRow(const PagerSession &session) const;
   void cancelConfirm(Host &host);
 
   ListMenu menu_;

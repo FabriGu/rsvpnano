@@ -33,7 +33,10 @@ constexpr char kNoteNoSpeaker[] = "NO SPEAKER - WATCH THE SCREEN";         // ac
 constexpr char kNoteNoMotion[] = "NO MOTION SENSOR - TAP TO READ";         // accent
 constexpr char kNoteNoNameLookup[] = "NO NAME LOOKUP - USE THE IP";        // accent
 constexpr char kNoteKeyRequired[] = "KEY REQUIRED - SEND K WITH EACH CALL";  // dim
-constexpr char kNoteLearnFlat[] = "LEAVE ME FLAT TO LEARN FACE-DOWN";        // dim
+// Not the v2 spec's "LAY ME FLAT TO LEARN FACE-DOWN": learning needs a tap
+// screen up (a bar lying face-down must not learn the wrong side), and the
+// words must not read as "lay it face-down". The v1 spec's prompt.
+constexpr char kNoteLearnFlat[] = "LAY ME FLAT, SCREEN UP, AND TAP";        // dim
 constexpr char kNoteClockNotSet[] = "CLOCK NOT SET - NO TIMES";              // dim
 
 // Card.
@@ -44,6 +47,21 @@ constexpr char kWaitingFormat[] = "+%u WAITING";
 
 // Meters.
 constexpr char kTapToClearFinished[] = "TAP TO CLEAR FINISHED";
+// A lane's status (MeterBoard::formatStatus): "%s" is a duration.
+constexpr char kLaneDoneFormat[] = "DONE IN %s";
+constexpr char kLaneFailedFormat[] = "FAILED AFTER %s";
+constexpr char kLaneWaiting[] = "WAITING";
+constexpr char kLaneRunning[] = "RUNNING";
+constexpr char kLanePercentFormat[] = "%d%%";
+constexpr char kLanePercentLeftFormat[] = "%d%% - %s LEFT";
+constexpr char kLanePercentStaleFormat[] = "%d%% - NO UPDATE %s";
+constexpr char kLaneStateFormat[] = "%s %s";                 // "RUNNING 12:05"
+constexpr char kLaneStateStaleFormat[] = "%s - NO UPDATE %s";  // "RUNNING - NO UPDATE 14M"
+// A lane's history line (title kMeter): the first "%s" is its label.
+constexpr char kLaneDoneLine[] = "%s DONE IN %s";
+constexpr char kLaneFailedNoteLine[] = "%s FAILED - %s";  // its note
+constexpr char kLaneFailedAfterLine[] = "%s FAILED - AFTER %s";
+constexpr char kLaneStalledLine[] = "%s STALLED";
 
 // Ask.
 constexpr char kAskHint[] = "TAP A SIDE OR TILT THAT END DOWN";
@@ -67,7 +85,10 @@ constexpr const char *kAllStrings[] = {
     kSwipeForOptions, kNewFormat, kNothingNew, kTapToRead, kNoteNoSdCard, kNoteStorageError,
     kNoteNoSpeaker, kNoteNoMotion, kNoteNoNameLookup, kNoteKeyRequired, kNoteLearnFlat,
     kNoteClockNotSet, kMoreWordsFormat, kTapToClear, kTapToClose, kWaitingFormat,
-    kTapToClearFinished, kAskHint, kLevelToTilt, kAnswerSent, kExpired, kConnecting,
+    kTapToClearFinished, kLaneDoneFormat, kLaneFailedFormat, kLaneWaiting, kLaneRunning,
+    kLanePercentFormat, kLanePercentLeftFormat, kLanePercentStaleFormat, kLaneStateFormat,
+    kLaneStateStaleFormat, kLaneDoneLine, kLaneFailedNoteLine, kLaneFailedAfterLine,
+    kLaneStalledLine, kAskHint, kLevelToTilt, kAnswerSent, kExpired, kConnecting,
     kWifiFailed, kRadioBusy, kUpdateCheckRunning, kBadKey, kKeyRule, kFixKey, kLowBattery,
     kChargeFirst,
 };

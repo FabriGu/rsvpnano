@@ -8,6 +8,7 @@
 
 #include "lab/core/LabFormat.h"
 #include "lab/pager/core/Elapsed.h"
+#include "lab/pager/core/PagerStrings.h"
 #include "lab/pager/core/PagerText.h"
 
 namespace lab::pager {
@@ -353,12 +354,12 @@ void MeterBoard::formatStatus(const Lane &lane, uint32_t nowMs, char *out, size_
   char duration[16];
   if (lane.state == LaneState::Done) {
     formatDuration(elapsedSeconds(lane, nowMs), duration, sizeof(duration));
-    std::snprintf(out, cap, "DONE IN %s", duration);
+    std::snprintf(out, cap, strings::kLaneDoneFormat, duration);
     return;
   }
   if (lane.state == LaneState::Failed) {
     formatDuration(elapsedSeconds(lane, nowMs), duration, sizeof(duration));
-    std::snprintf(out, cap, "FAILED AFTER %s", duration);
+    std::snprintf(out, cap, strings::kLaneFailedFormat, duration);
     return;
   }
 
@@ -370,23 +371,23 @@ void MeterBoard::formatStatus(const Lane &lane, uint32_t nowMs, char *out, size_
     const int pct = percent(lane);
     uint32_t eta = 0;
     if (stale) {
-      std::snprintf(out, cap, "%d%% - NO UPDATE %s", pct, duration);
+      std::snprintf(out, cap, strings::kLanePercentStaleFormat, pct, duration);
     } else if (etaSeconds(lane, nowMs, eta)) {
       formatDuration(eta, duration, sizeof(duration));
-      std::snprintf(out, cap, "%d%% - %s LEFT", pct, duration);
+      std::snprintf(out, cap, strings::kLanePercentLeftFormat, pct, duration);
     } else {
-      std::snprintf(out, cap, "%d%%", pct);
+      std::snprintf(out, cap, strings::kLanePercentFormat, pct);
     }
     return;
   }
 
   // A state lane (or a determinate lane told to wait): the word and how long.
-  const char *word = lane.state == LaneState::Waiting ? "WAITING" : "RUNNING";
+  const char *word = lane.state == LaneState::Waiting ? strings::kLaneWaiting : strings::kLaneRunning;
   if (stale) {
-    std::snprintf(out, cap, "%s - NO UPDATE %s", word, duration);
+    std::snprintf(out, cap, strings::kLaneStateStaleFormat, word, duration);
   } else {
     core::formatCountdown(elapsedSeconds(lane, nowMs), duration, sizeof(duration));
-    std::snprintf(out, cap, "%s %s", word, duration);
+    std::snprintf(out, cap, strings::kLaneStateFormat, word, duration);
   }
 }
 
