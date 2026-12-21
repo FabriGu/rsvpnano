@@ -8,6 +8,8 @@
 #   bar ask [-T SECONDS] QUESTION [A [B]]        exit 0 = A, 1 = B, 2 = expired / unreachable
 #   bar run [-i ID] [-l LABEL] -- COMMAND...     lane while it runs; exits with COMMAND's status
 #                                                (says "still running" every 4 minutes, however long)
+#   bar hook                                     a Claude Code hook: event JSON on stdin
+#                                                (lane per project; see docs/lab/pager.md)
 #   bar status | bar debug
 #   bar --dry-run ...                            print the curl command instead of sending
 #
@@ -31,12 +33,21 @@ RUN_HEARTBEAT_S=240
 REPLY_TEXT=""
 
 usage() {
-  sed -n '2,20s/^# \{0,1\}//p' "$0" >&2
+  sed -n '2,22s/^# \{0,1\}//p' "$0" >&2
 }
 
-# Every byte as %XX: dull, but right for any text in any locale.
+# Letters, digits and - . _ ~ as they are, every other byte as %XX: right for
+# any text in any locale, and still readable in --dry-run.
 urlencode() {
-  printf '%s' "$1" | od -An -tx1 | tr -d ' \n' | sed 's/\(..\)/%\1/g'
+  printf '%s' "$1" | od -An -tx1 | tr -s ' \n' '  ' | awk '{
+    for (i = 1; i <= NF; i++) {
+      n = index("0123456789abcdef", substr($i, 1, 1)) * 16 + index("0123456789abcdef", substr($i, 2, 1)) - 17
+      if ((n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 45 || n == 46 || n == 95 || n == 126)
+        printf "%c", n
+      else
+        printf "%%%s", toupper($i)
+    }
+  }'
 }
 
 # query NAME VALUE [NAME VALUE]... -> "?name=value&..." (empty values left out), plus the key.
@@ -301,6 +312,49 @@ cmd_run() {
   return "$code"
 }
 
+# json_field NAME JSON: the string value of "NAME": "..." (no jq; hook JSON is flat enough).
+json_field() {
+  printf '%s' "$2" | tr -d '\n' | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"
+}
+
+# A Claude Code hook (docs/lab/pager.md, "Coding agents"): one lane per project,
+# named after the working directory (or BAR_HOOK_ID). Never blocks the agent
+# for more than a request (2 s), except a permission question, which waits up
+# to 30 s for a tap and otherwise leaves the decision to the terminal. Always
+# exits 0: a hook that fails must not stop the agent.
+cmd_hook() {
+  local input="" event cwd tool id
+  if [ ! -t 0 ]; then
+    input="$(cat)"
+  fi
+  event="$(json_field hook_event_name "$input")"
+  cwd="$(json_field cwd "$input")"
+  tool="$(json_field tool_name "$input")"
+  id="${BAR_HOOK_ID:-$(basename "${cwd:-agent}")}"
+  id="$(printf '%s' "$id" | tr -cd 'A-Za-z0-9_-' | cut -c1-15)"
+  id="${id:-agent}"
+  case "$event" in
+    UserPromptSubmit) meter_send "$id" "" "" "" "WORKING" running ;;
+    Notification) meter_send "$id" "" "" "" "NEEDS YOU" waiting ;;
+    Stop) meter_send "$id" "" "" "" "YOUR TURN" waiting ;;
+    SessionEnd) meter_send "$id" "-1" "" "" "" "" ;;
+    PermissionRequest)
+      local code=0
+      cmd_ask -T 30 "$id: ${tool:-TOOL}?" ALLOW DENY || code=$?
+      if [ "$DRY_RUN" = 1 ]; then
+        return 0
+      fi
+      case "$code" in
+        0) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
+        1) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied on the bar"}}}' ;;
+        *) ;;  # expired or unreachable: no decision, the terminal asks as usual
+      esac
+      ;;
+    *) ;;
+  esac
+  return 0
+}
+
 cmd_get() {
   if call "" "http://$BAR_HOST/$1$(query)"; then
     printf '%s\n' "$REPLY_TEXT"
@@ -320,6 +374,7 @@ case "${1:-}" in
   meter) shift; cmd_meter "$@" ;;
   ask) shift; cmd_ask "$@" ;;
   run) shift; cmd_run "$@" ;;
+  hook) shift; cmd_hook "$@" 2>/dev/null; exit 0 ;;
   status | debug)
     if [ "$DRY_RUN" = 1 ]; then call "" "http://$BAR_HOST/$1$(query)"; else cmd_get "$1"; fi
     ;;
