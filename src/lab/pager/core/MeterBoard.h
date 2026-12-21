@@ -40,6 +40,8 @@ enum class MeterEvent : uint8_t { None, Done, Failed };
 struct MeterResult {
   MeterOutcome outcome = MeterOutcome::Invalid;
   MeterEvent event = MeterEvent::None;  // set on the update that finishes a lane
+  bool enteredWaiting = false;          // this update moved the lane into Waiting
+  uint32_t ranMs = 0;                   // time in Running before this update
   int lane = -1;
   const char *reason = "";  // why it was Invalid, for the HTTP 400 body
 };
@@ -57,6 +59,7 @@ struct Lane {
   float value = 0.0f;
   float max = 0.0f;
   uint32_t createdMs = 0;   // start of this run
+  uint32_t stateSinceMs = 0;  // when the lane entered its current state
   uint32_t updatedMs = 0;
   uint32_t finishedMs = 0;  // valid when finished()
   uint32_t order = 0;       // creation order, for a stable screen layout
@@ -75,14 +78,18 @@ struct MeterTick {
   bool changed = false;  // a lane was removed (finished long ago, or abandoned)
 };
 
-// Up to kMaxMeters progress lanes, keyed by id.
+// Up to kMaxMeters progress lanes, keyed by id. Running lanes go grey, report
+// one stall and are dropped when they fall silent. Waiting lanes (a job, or a
+// coding agent, that needs you) never go grey or stall and are dropped only
+// after kWaitingAbandonMs. Done lanes linger kMeterFinishedLingerMs; Failed
+// lanes stay until a tap clears them.
 class MeterBoard {
  public:
   MeterResult update(const MeterUpdate &update, uint32_t nowMs);
   // Housekeeping; call every loop. At most one stall is reported per call.
   MeterTick tick(uint32_t nowMs);
-  // Removes finished and stale lanes (a tap on the meter screen). True when
-  // something was removed.
+  // Removes finished (Done and Failed) and stale lanes: a tap on the meter
+  // screen. True when something was removed.
   bool clearInactive(uint32_t nowMs);
   void clear();
 
@@ -92,7 +99,7 @@ class MeterBoard {
   // The index-th lane on screen (creation order); nullptr past the end.
   const Lane *displayLane(size_t index) const;
 
-  // No update for kMeterStaleMs while still running: drawn grey.
+  // No update for kMeterStaleMs while Running: drawn grey. Never Waiting.
   static bool isStale(const Lane &lane, uint32_t nowMs);
   // Seconds since the run began (frozen once finished).
   static uint32_t elapsedSeconds(const Lane &lane, uint32_t nowMs);
@@ -102,8 +109,9 @@ class MeterBoard {
   // down since the last update. False when it cannot be estimated (fewer than
   // two updates, no progress, finished, stale, or a state lane).
   static bool etaSeconds(const Lane &lane, uint32_t nowMs, uint32_t &seconds);
-  // The text on the right of a lane: "28% - 41M LEFT", "RUNNING 12M",
-  // "DONE IN 1H 12M", "FAILED AFTER 3M", "28% - NO UPDATE 14M".
+  // The text on the right of a lane: "28% - 41M LEFT", "RUNNING 12:05" (M:SS
+  // under an hour, then "3H"), "DONE IN 1H 12M", "FAILED AFTER 3M",
+  // "28% - NO UPDATE 14M".
   static void formatStatus(const Lane &lane, uint32_t nowMs, char *out, size_t cap);
 
  private:

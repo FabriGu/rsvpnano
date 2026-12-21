@@ -12,8 +12,6 @@ namespace lab::pager {
 
 // Room for one ellipsized word.
 constexpr size_t kWordBufferSize = kMaxTokenChars + 1;
-// Room for a card headline: kStaticWords ellipsized words and the spaces between.
-constexpr size_t kHeadlineBufferSize = kStaticWords * (kMaxTokenChars + 1);
 
 size_t countWords(const char *text);
 
@@ -26,13 +24,14 @@ bool wordAt(const char *text, size_t index, char *out, size_t cap);
 // too small for another whole word.
 size_t firstWords(const char *text, size_t maxWords, char *out, size_t cap);
 
-// kStaticWords words or fewer: the whole message fits on the card, no replay.
-bool isStaticMessage(const char *text);
-
-// The card headline: as many of the first kStaticWords words as fit the
-// large-text width at the smallest tiny scale (always at least one). Returns
-// the number of words used.
-size_t cardHeadline(const char *text, char *out, size_t cap);
+// The one tiny-font scale a replay of `text` uses for every word: the largest
+// from kReplayScaleMax down to kReplayScaleMin at which every word (as wordAt
+// gives it), with its ORP letter's left edge at kReplayAnchorX, stays inside
+// kReplayLeftPx..kReplayRightPx. kReplayScaleMin when none does.
+int replayTinyScale(const char *text);
+// Where a word starts at `scale`: anchored by its ORP letter, then shifted
+// back inside the margins when it still overflows.
+int replayWordX(const char *word, int scale);
 
 // Word timing for the replay. Time-based, so a late loop skips ahead instead
 // of drifting.

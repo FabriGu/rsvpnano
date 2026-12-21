@@ -114,7 +114,7 @@ namespace `lab::core` or `lab::<pick>`, and has a host test in
 | `bc_sens`, `bc_day`, `bc_day_ms`, `bc_streak`, `bc_best_vp`, `bc_runs` | | Bar Crawl: sensitivity, daily attempt (committed at start, 0 ms = DNF), streak, best vs PAR, completed runs (`bc_best_ms` no longer read) |
 | `lb_text`, `lb_src`, `lb_pace`, `lb_lat` | string, uchar x3 | Light Brush: text, source, pace, latency step |
 | `lb_color`, `lb_slit`, `lb_wide`, `lb_mirror`, `lb_flip` | bool | Light Brush: rainbow, wide slit, wide pitch, mirror, flip top end |
-| `pg_zsign` | char | Pager: which way is face up (Auto-start is `lab_boot` = `pager`) |
+| `pg_zsign` | char | Pager: which way is face up, learned when it lies flat and still for 5 s after a screen-up tap; `Face-down: learn again` in its list clears it; Auto-start is `lab_boot` = `pager` |
 | `ks_on`, `ks_knock`, `ks_snd`, `ks_o_path`, `ks_o_idx`, `ks_d_path`, `ks_d_idx`, `ks_j_idx` | | Keepsakes: switches and the return point |
 
 Every key above is distinct, at most 15 characters, and none starts with a
@@ -148,7 +148,7 @@ audio, the gyro and Wi-Fi on every way out of a mode.
 | Lab > Rainstick | | `lab::audio` (own synth) | accelerometer | - | - |
 | Lab > Bar Crawl | | `lab::sound` | accelerometer | - | - |
 | Lab > Light Brush | | `lab::sound` | accelerometer + gyro | - | - |
-| Lab > Pager | | `lab::sound` | accelerometer | station, HTTP port 80, mDNS `rsvp-bar` | `/inbox`, `/config/pager.conf` |
+| Lab > Pager | desk display: folding message cards, up to five coding-agent / job lanes (`barpush.sh hook`), yes/no asks | `lab::sound` | accelerometer | station, HTTP port 80, mDNS `rsvp-bar` | `/inbox`, `/config/pager.conf` |
 | Lab > Keepsakes | | - | - | - | `/keepsakes` |
 | Lab > Motion check | | - | accelerometer + gyro | - | - |
 | Standby, "Quotes" | Keepsake face | - | - | - | `/keepsakes` (read) |

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerTuning.h"
 
 namespace lab::pager {
@@ -29,7 +30,7 @@ class SampleWatchdog {
       alive_ = true;
       return Event::Back;
     }
-    if (alive_ && nowMs - lastSampleMs_ >= kImuLostMs) {
+    if (alive_ && elapsedMs(nowMs, lastSampleMs_) >= kImuLostMs) {
       alive_ = false;
       return Event::Lost;
     }

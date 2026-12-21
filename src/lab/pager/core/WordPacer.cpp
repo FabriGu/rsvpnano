@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerText.h"
 
 namespace lab::pager {
@@ -111,19 +112,42 @@ size_t firstWords(const char *text, size_t maxWords, char *out, size_t cap) {
   return used;
 }
 
-bool isStaticMessage(const char *text) { return countWords(text) <= kStaticWords; }
+namespace {
 
-size_t cardHeadline(const char *text, char *out, size_t cap) {
-  for (size_t words = kStaticWords; words > 1; --words) {
-    const size_t used = firstWords(text, words, out, cap);
-    if (used < words) {
-      continue;  // did not fit the buffer; try fewer
+int anchoredX(const char *word, int scale) {
+  return kReplayAnchorX - static_cast<int>(orpIndex(word)) * kTinyGlyphAdvance * scale;
+}
+
+}  // namespace
+
+int replayTinyScale(const char *text) {
+  const size_t words = countWords(text);
+  char word[kWordBufferSize];
+  for (int scale = kReplayScaleMax; scale > kReplayScaleMin; --scale) {
+    bool fits = true;
+    for (size_t i = 0; i < words && fits; ++i) {
+      wordAt(text, i, word, sizeof(word));
+      const int left = anchoredX(word, scale);
+      fits = left >= kReplayLeftPx &&
+             left + tinyTextWidth(std::strlen(word), scale) <= kReplayRightPx;
     }
-    if (tinyTextWidth(std::strlen(out), kTinyScaleMin) <= kLargeTextMaxWidthPx) {
-      return used;
+    if (fits) {
+      return scale;
     }
   }
-  return firstWords(text, 1, out, cap);
+  return kReplayScaleMin;
+}
+
+int replayWordX(const char *word, int scale) {
+  int left = anchoredX(word, scale);
+  const int width = tinyTextWidth(word == nullptr ? 0 : std::strlen(word), scale);
+  if (left + width > kReplayRightPx) {
+    left = kReplayRightPx - width;
+  }
+  if (left < kReplayLeftPx) {
+    left = kReplayLeftPx;
+  }
+  return left;
 }
 
 void WordPacer::start(uint32_t nowMs, uint16_t wpm, size_t wordCount) {
@@ -143,7 +167,7 @@ size_t WordPacer::index(uint32_t nowMs) const {
   if (wordCount_ == 0) {
     return 0;
   }
-  const size_t position = static_cast<size_t>((nowMs - startMs_) / intervalMs_);
+  const size_t position = static_cast<size_t>(elapsedMs(nowMs, startMs_) / intervalMs_);
   return position < wordCount_ ? position : wordCount_ - 1;
 }
 
@@ -151,7 +175,7 @@ bool WordPacer::done(uint32_t nowMs) const {
   if (!active_) {
     return true;
   }
-  return nowMs - startMs_ >= static_cast<uint32_t>(wordCount_) * intervalMs_ + kReplayTailMs;
+  return elapsedMs(nowMs, startMs_) >= static_cast<uint32_t>(wordCount_) * intervalMs_ + kReplayTailMs;
 }
 
 }  // namespace lab::pager

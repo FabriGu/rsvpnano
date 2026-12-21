@@ -10,7 +10,7 @@
 #include "lab/pager/core/AccessKey.h"
 #include "lab/pager/core/PagerText.h"
 #include "lab/pager/core/PagerTuning.h"
-#include "lab/pager/core/UrlCodec.h"
+#include "lab/pager/core/StatusJson.h"
 #include "text/LatinText.h"
 
 namespace lab::pager::api {
@@ -33,9 +33,9 @@ PagerNet *gNet = nullptr;
 
 // Handlers run one at a time on the main loop, deep inside the WebServer's
 // call stack, so their working buffers are static rather than on that stack.
+// They stamp everything with gSession->nowMs, the loop's one clock.
 char gText[kMaxMessageChars + 1];
-char gFormValue[kMaxBodyBytes + 1];
-char gReply[1792];
+char gReply[kStatusReplyBytes];  // also /answer, /debug and the page
 
 bool storageByte(uint32_t codepoint, uint8_t &byte) {
   return LatinText::storageByteForCodepoint(codepoint, byte);
@@ -111,29 +111,15 @@ void handleSay() {
   if (!admit() || !requirePost()) {
     return;
   }
+  // The text is the raw body when there is one (text/plain), else msg= from
+  // the query string or a form. Options come from the query string or form.
   const String plain = gServer->arg("plain");
-  String contentType = gServer->header("Content-Type");
-  contentType.toLowerCase();
-
-  // A body the server passed through as "plain" is the message, unless it is
-  // a form that arrived without the form Content-Type (see UrlCodec.h).
-  const bool plainIsForm = plain.length() > 0 && !contentType.startsWith("text/") &&
-                           formField(plain.c_str(), "msg", gFormValue, sizeof(gFormValue), kMaxBodyBytes);
-  const String msgArg = gServer->arg("msg");
-  const char *source = plainIsForm ? gFormValue : (plain.length() > 0 ? plain.c_str() : msgArg.c_str());
-  if (fold(source, gText, sizeof(gText), kMaxMessageChars) == 0) {
+  const String source = plain.length() > 0 ? plain : gServer->arg("msg");
+  if (fold(source.c_str(), gText, sizeof(gText), kMaxMessageChars) == 0) {
     sendText(400, kSayHint);
     return;
   }
-
-  // Options come from the query string or the form; a mis-typed form body
-  // keeps them next to its msg.
-  auto option = [&](const char *name, char *out, size_t cap, size_t maxChars) {
-    char raw[96];
-    if (plainIsForm && formField(plain.c_str(), name, raw, sizeof(raw), sizeof(raw) - 1) &&
-        raw[0] != '\0') {
-      return fold(raw, out, cap, maxChars);
-    }
+  auto option = [](const char *name, char *out, size_t cap, size_t maxChars) {
     return fold(gServer->arg(name).c_str(), out, cap, maxChars);
   };
 
@@ -159,7 +145,7 @@ void handleSay() {
     copyText(heading, sizeof(heading), from[0] != '\0' ? from : title);
   }
 
-  gSession->presenter.postMessage(priority, heading, gText, millis(), lab::clock::epochUtc());
+  gSession->presenter.postMessage(priority, heading, gText, gSession->nowMs, lab::clock::epochUtc());
   sendText(200, "OK");
 }
 
@@ -210,7 +196,7 @@ void handleMeter() {
     update.hasState = true;
   }
 
-  const MeterResult result = gSession->presenter.updateMeter(update, millis());
+  const MeterResult result = gSession->presenter.updateMeter(update, gSession->nowMs, lab::clock::epochUtc());
   switch (result.outcome) {
     case MeterOutcome::Invalid:
       sendText(400, result.reason);
@@ -251,7 +237,7 @@ void handleAsk() {
     return;
   }
 
-  const uint16_t id = gSession->presenter.startAsk(question, optionA, optionB, timeoutS, millis());
+  const uint16_t id = gSession->presenter.startAsk(question, optionA, optionB, timeoutS, gSession->nowMs);
   if (id == 0) {
     sendText(409, "a question is already waiting for an answer");
     return;
@@ -294,59 +280,21 @@ void handleStatus() {
   if (!admit()) {
     return;
   }
-  const uint32_t nowMs = millis();
   PagerSession &session = *gSession;
+  const uint32_t nowMs = session.nowMs;
   TextBuf json(gReply, sizeof(gReply));
-  json.addf("{\"unread\":%u,\"waiting\":%u,\"view\":\"%s\",\"dnd\":%s,\"faceDown\":%s,",
-            static_cast<unsigned>(session.queue.unreadCount()),
-            static_cast<unsigned>(session.queue.pendingCount()), viewName(session.presenter.view()),
-            session.presenter.dnd() ? "true" : "false",
-            session.presenter.faceDown() ? "true" : "false");
-  json.addf("\"clock\":%s,\"log\":\"%s\",\"meters\":[", lab::clock::valid() ? "true" : "false",
-            log::statusText());
-  for (size_t i = 0; i < kMaxMeters; ++i) {
-    const Lane *lane = session.meters.displayLane(i);
-    if (lane == nullptr) {
-      break;
-    }
-    json.add(i == 0 ? "{\"id\":" : ",{\"id\":");
-    json.addJsonString(lane->id);
-    json.add(",\"label\":");
-    json.addJsonString(lane->label);
-    json.add(",\"note\":");
-    json.addJsonString(lane->note);
-    json.addf(",\"state\":\"%s\",\"elapsedS\":%lu,\"stale\":%s", laneStateName(lane->state),
-              static_cast<unsigned long>(MeterBoard::elapsedSeconds(*lane, nowMs)),
-              MeterBoard::isStale(*lane, nowMs) ? "true" : "false");
-    if (lane->determinate) {
-      json.addf(",\"v\":%.3f,\"max\":%.3f,\"percent\":%d", static_cast<double>(lane->value),
-                static_cast<double>(lane->max), MeterBoard::percent(*lane));
-      uint32_t eta = 0;
-      if (MeterBoard::etaSeconds(*lane, nowMs, eta)) {
-        json.addf(",\"etaS\":%lu", static_cast<unsigned long>(eta));
-      }
-    }
-    json.add("}");
-  }
-  json.add("],\"ask\":");
-  const AskState &ask = session.ask;
-  if (ask.status() == AskStatus::None) {
-    json.add("null");
-  } else {
-    json.addf("{\"id\":%u,\"state\":\"%s\",\"remainingS\":%lu,\"q\":", static_cast<unsigned>(ask.id()),
-              askStatusName(ask.status()), static_cast<unsigned long>(ask.remainingSeconds(nowMs)));
-    json.addJsonString(ask.question());
-    json.add(",\"a\":");
-    json.addJsonString(ask.option(0));
-    json.add(",\"b\":");
-    json.addJsonString(ask.option(1));
-    json.add(",\"answer\":");
-    json.addJsonString(ask.answer());
-    json.add("}");
-  }
-  json.add("}");
+  StatusHeader header;
+  header.unread = static_cast<unsigned>(session.queue.unreadCount());
+  header.waiting = static_cast<unsigned>(session.queue.pendingCount());
+  header.view = viewName(session.presenter.view());
+  header.dnd = session.presenter.dnd();
+  header.faceDown = session.presenter.faceDown();
+  header.clock = lab::clock::valid();
+  header.log = log::statusText();
+  writeStatusJson(json, header, session.meters, session.ask, nowMs);
   if (json.truncated()) {
-    // Cannot happen with the field limits in PagerTuning.h; never send half a document.
+    // Cannot happen: kStatusReplyBytes covers the worst case (host-tested);
+    // never send half a document.
     gServer->send(500, kTextPlain, "status did not fit its buffer");
     return;
   }
@@ -374,6 +322,10 @@ void handleDebug() {
                          : (session.flip.faceDown() ? "face-down" : "face-up"));
   out.addf("flip_z_sign: %d\n", static_cast<int>(session.flip.zSign()));
   out.addf("raise_hp_g: %.3f\n", static_cast<double>(session.raise.lastHighPassG()));
+  out.addf("raise_hp_peak_g: %.3f\n", static_cast<double>(session.raise.takePeakHighPassG()));
+  out.addf("long_axis_g: %.3f\n", static_cast<double>(session.lastLongAxisG));
+  out.addf("tilt_armed: %s\n", session.ask.tiltArmed() ? "yes" : "no");
+  out.addf("tilt_side: %d\n", session.ask.tiltSide());
   out.addf("view: %s\n", viewName(session.presenter.view()));
   out.addf("dnd: %s\n", session.presenter.manualDnd() ? "menu" : (session.presenter.faceDown() ? "face-down" : "off"));
   out.addf("online: %s\n", gNet->online() ? "yes" : "no");
@@ -432,8 +384,6 @@ void registerRoutes(WebServer &server, PagerSession &session, PagerNet &net) {
   gSession = &session;
   gNet = &net;
 
-  static const char *kCollectedHeaders[] = {"Content-Type"};
-  server.collectHeaders(kCollectedHeaders, 1);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/say", HTTP_ANY, handleSay);
   server.on("/meter", HTTP_ANY, handleMeter);

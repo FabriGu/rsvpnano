@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerTuning.h"
 
 namespace lab::pager {
@@ -38,7 +39,7 @@ class ReconnectTimer {
       downSinceMs_ = nowMs;
       return Action::None;
     }
-    if (nowMs - downSinceMs_ >= kReconnectAfterMs) {
+    if (elapsedMs(nowMs, downSinceMs_) >= kReconnectAfterMs) {
       downSinceMs_ = nowMs;  // the next attempt waits a full period again
       ++attempts_;
       return Action::Retry;

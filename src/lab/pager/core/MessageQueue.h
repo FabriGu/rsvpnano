@@ -74,6 +74,10 @@ class MessageQueue {
 // from an earlier session needs both its own epoch and the current one.
 bool messageAgeSeconds(const Message &message, uint32_t nowMs, uint32_t nowEpoch,
                        uint32_t &seconds);
+// "NOW", "2M AGO" (lab::core::formatAge), or "" when the age cannot be known.
+// Returns the length written.
+size_t formatMessageAge(const Message &message, uint32_t nowMs, uint32_t nowEpoch, char *out,
+                        size_t cap);
 
 // --- Log lines: epoch<TAB>priority<TAB>title<TAB>text ------------------------
 

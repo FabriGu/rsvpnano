@@ -1,26 +1,19 @@
 #include "lab/pager/core/MeterBoard.h"
 
+#include <strings.h>
+
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
+#include "lab/core/LabFormat.h"
 #include "lab/pager/core/Elapsed.h"
+#include "lab/pager/core/PagerStrings.h"
 #include "lab/pager/core/PagerText.h"
 
 namespace lab::pager {
 
 namespace {
-
-char lowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
-
-bool equalsIgnoreCase(const char *a, const char *b) {
-  for (; *a != '\0' && *b != '\0'; ++a, ++b) {
-    if (lowerAscii(*a) != lowerAscii(*b)) {
-      return false;
-    }
-  }
-  return *a == '\0' && *b == '\0';
-}
 
 MeterResult invalid(const char *reason) {
   MeterResult result;
@@ -67,7 +60,7 @@ bool parseLaneState(const char *text, LaneState &state) {
   }
   const LaneState all[] = {LaneState::Running, LaneState::Waiting, LaneState::Done, LaneState::Failed};
   for (LaneState candidate : all) {
-    if (equalsIgnoreCase(text, laneStateName(candidate))) {
+    if (strcasecmp(text, laneStateName(candidate)) == 0) {
       state = candidate;
       return true;
     }
@@ -84,27 +77,32 @@ int MeterBoard::findLane(const char *id) const {
   return -1;
 }
 
-// A free slot, else the least recently updated finished lane, else the least
-// recently updated lane of any kind (a new job is worth more than an old one).
+// A free slot, else (when full) the first of: a Done lane, the least recently
+// updated Running lane, the oldest Failed lane, the oldest Waiting lane. A lane
+// that needs you is the last thing a new job may push off the screen.
 int MeterBoard::freeOrEvictedSlot() {
-  int finishedVictim = -1;
-  int anyVictim = -1;
+  const LaneState order[] = {LaneState::Done, LaneState::Running, LaneState::Failed,
+                             LaneState::Waiting};
   for (size_t i = 0; i < kMaxMeters; ++i) {
-    const Lane &lane = lanes_[i];
-    if (!lane.used) {
+    if (!lanes_[i].used) {
       return static_cast<int>(i);
     }
-    // Wrap-safe "older than": compare ages via signed difference.
-    if (anyVictim < 0 || static_cast<int32_t>(lane.updatedMs - lanes_[anyVictim].updatedMs) < 0) {
-      anyVictim = static_cast<int>(i);
+  }
+  for (LaneState state : order) {
+    int victim = -1;
+    for (size_t i = 0; i < kMaxMeters; ++i) {
+      const Lane &lane = lanes_[i];
+      // Wrap-safe "updated earlier": the signed difference.
+      if (lane.state == state &&
+          (victim < 0 || static_cast<int32_t>(lane.updatedMs - lanes_[victim].updatedMs) < 0)) {
+        victim = static_cast<int>(i);
+      }
     }
-    if (lane.finished() &&
-        (finishedVictim < 0 ||
-         static_cast<int32_t>(lane.updatedMs - lanes_[finishedVictim].updatedMs) < 0)) {
-      finishedVictim = static_cast<int>(i);
+    if (victim >= 0) {
+      return victim;
     }
   }
-  return finishedVictim >= 0 ? finishedVictim : anyVictim;
+  return 0;  // unreachable: every used lane has one of the four states
 }
 
 MeterResult MeterBoard::update(const MeterUpdate &update, uint32_t nowMs) {
@@ -155,12 +153,14 @@ MeterResult MeterBoard::update(const MeterUpdate &update, uint32_t nowMs) {
     Lane &fresh = lanes_[slot];
     fresh.used = true;
     fresh.createdMs = nowMs;
+    fresh.stateSinceMs = nowMs;
     fresh.order = nextOrder_++;
     copyText(fresh.id, sizeof(fresh.id), update.id);
     copyText(fresh.label, sizeof(fresh.label), update.id);
   }
   Lane &lane = lanes_[slot];
   const bool wasFinished = lane.finished();
+  const LaneState previous = lane.state;
 
   if (update.label != nullptr && update.label[0] != '\0') {
     copyText(lane.label, sizeof(lane.label), update.label);
@@ -193,6 +193,13 @@ MeterResult MeterBoard::update(const MeterUpdate &update, uint32_t nowMs) {
     pushSample(lane, nowMs, lane.value);
   }
 
+  if (!created && previous == LaneState::Running) {
+    result.ranMs = elapsedMs(nowMs, lane.stateSinceMs);
+  }
+  if (next != previous) {
+    lane.stateSinceMs = nowMs;
+  }
+  result.enteredWaiting = next == LaneState::Waiting && (created || previous != LaneState::Waiting);
   lane.state = next;
   lane.updatedMs = nowMs;
   lane.stallAlerted = false;
@@ -215,7 +222,10 @@ MeterTick MeterBoard::tick(uint32_t nowMs) {
     if (!lane.used) {
       continue;
     }
-    if (lane.finished()) {
+    if (lane.state == LaneState::Failed) {
+      continue;  // stays until a tap clears it
+    }
+    if (lane.state == LaneState::Done) {
       if (elapsedMs(nowMs, lane.finishedMs) >= kMeterFinishedLingerMs) {
         lane = Lane{};
         tick.changed = true;
@@ -223,6 +233,13 @@ MeterTick MeterBoard::tick(uint32_t nowMs) {
       continue;
     }
     const uint32_t silentMs = elapsedMs(nowMs, lane.updatedMs);
+    if (lane.state == LaneState::Waiting) {
+      if (silentMs >= kWaitingAbandonMs) {
+        lane = Lane{};
+        tick.changed = true;
+      }
+      continue;  // waiting for a person is not a stall
+    }
     if (silentMs >= kMeterAbandonMs) {
       lane = Lane{};
       tick.changed = true;
@@ -281,12 +298,13 @@ const Lane *MeterBoard::displayLane(size_t index) const {
 }
 
 bool MeterBoard::isStale(const Lane &lane, uint32_t nowMs) {
-  return lane.used && !lane.finished() && elapsedMs(nowMs, lane.updatedMs) >= kMeterStaleMs;
+  return lane.used && lane.state == LaneState::Running &&
+         elapsedMs(nowMs, lane.updatedMs) >= kMeterStaleMs;
 }
 
 uint32_t MeterBoard::elapsedSeconds(const Lane &lane, uint32_t nowMs) {
   const uint32_t endMs = lane.finished() ? lane.finishedMs : nowMs;
-  return (endMs - lane.createdMs) / 1000u;
+  return elapsedMs(endMs, lane.createdMs) / 1000u;
 }
 
 int MeterBoard::percent(const Lane &lane) {
@@ -311,13 +329,13 @@ bool MeterBoard::etaSeconds(const Lane &lane, uint32_t nowMs, uint32_t &seconds)
   const EtaSample &first = oldestSample(lane);
   const EtaSample &last = newestSample(lane);
   const float progressed = last.value - first.value;
-  const uint32_t spanMs = last.tMs - first.tMs;
+  const uint32_t spanMs = elapsedMs(last.tMs, first.tMs);
   if (progressed <= 0.0f || spanMs == 0) {
     return false;
   }
   const double remainingMs = static_cast<double>(lane.max - last.value) *
                              static_cast<double>(spanMs) / static_cast<double>(progressed);
-  const double sinceUpdateMs = static_cast<double>(nowMs - last.tMs);
+  const double sinceUpdateMs = static_cast<double>(elapsedMs(nowMs, last.tMs));
   double leftMs = remainingMs - sinceUpdateMs;
   if (leftMs < 0.0) {
     leftMs = 0.0;
@@ -336,40 +354,40 @@ void MeterBoard::formatStatus(const Lane &lane, uint32_t nowMs, char *out, size_
   char duration[16];
   if (lane.state == LaneState::Done) {
     formatDuration(elapsedSeconds(lane, nowMs), duration, sizeof(duration));
-    std::snprintf(out, cap, "DONE IN %s", duration);
+    std::snprintf(out, cap, strings::kLaneDoneFormat, duration);
     return;
   }
   if (lane.state == LaneState::Failed) {
     formatDuration(elapsedSeconds(lane, nowMs), duration, sizeof(duration));
-    std::snprintf(out, cap, "FAILED AFTER %s", duration);
+    std::snprintf(out, cap, strings::kLaneFailedFormat, duration);
     return;
   }
 
   const bool stale = isStale(lane, nowMs);
   if (stale) {
-    formatDuration((nowMs - lane.updatedMs) / 1000u, duration, sizeof(duration));
+    formatDuration(elapsedMs(nowMs, lane.updatedMs) / 1000u, duration, sizeof(duration));
   }
   if (lane.determinate && lane.state == LaneState::Running) {
     const int pct = percent(lane);
     uint32_t eta = 0;
     if (stale) {
-      std::snprintf(out, cap, "%d%% - NO UPDATE %s", pct, duration);
+      std::snprintf(out, cap, strings::kLanePercentStaleFormat, pct, duration);
     } else if (etaSeconds(lane, nowMs, eta)) {
       formatDuration(eta, duration, sizeof(duration));
-      std::snprintf(out, cap, "%d%% - %s LEFT", pct, duration);
+      std::snprintf(out, cap, strings::kLanePercentLeftFormat, pct, duration);
     } else {
-      std::snprintf(out, cap, "%d%%", pct);
+      std::snprintf(out, cap, strings::kLanePercentFormat, pct);
     }
     return;
   }
 
   // A state lane (or a determinate lane told to wait): the word and how long.
-  const char *word = lane.state == LaneState::Waiting ? "WAITING" : "RUNNING";
+  const char *word = lane.state == LaneState::Waiting ? strings::kLaneWaiting : strings::kLaneRunning;
   if (stale) {
-    std::snprintf(out, cap, "%s - NO UPDATE %s", word, duration);
+    std::snprintf(out, cap, strings::kLaneStateStaleFormat, word, duration);
   } else {
-    formatDuration(elapsedSeconds(lane, nowMs), duration, sizeof(duration));
-    std::snprintf(out, cap, "%s %s", word, duration);
+    core::formatCountdown(elapsedSeconds(lane, nowMs), duration, sizeof(duration));
+    std::snprintf(out, cap, strings::kLaneStateFormat, word, duration);
   }
 }
 

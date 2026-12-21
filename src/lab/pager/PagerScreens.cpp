@@ -4,459 +4,712 @@
 #include <cstdio>
 #include <cstring>
 
+#include "lab/core/LabFormat.h"
+#include "lab/hal/WallClock.h"
+#include "lab/pager/PagerLog.h"
+#include "lab/pager/core/Elapsed.h"
+#include "lab/pager/core/PagerStrings.h"
 #include "lab/pager/core/PagerText.h"
 #include "lab/pager/core/PagerTuning.h"
 #include "lab/pager/core/WordPacer.h"
+#include "lab/ui/LabUi.h"
 
 namespace lab::pager::screens {
 
 namespace {
 
-constexpr int kMargin = 10;
-constexpr int kSmallScale = 2;                             // the UI's usual text: 14 px tall
-constexpr int kSmallHeight = kTinyGlyphHeight * kSmallScale;
-constexpr int kTopRowY = 4;
-// Between the top row and the footer there is room for the tiny font at its
-// largest scale (18 x 7 = 126 px).
-constexpr int kBodyTop = 22;
-constexpr int kBodyHeight = 128;
-constexpr int kFooterY = 154;
-constexpr int kBeatDotSize = 10;
-constexpr uint8_t kSerifMinPercent = 12;
-constexpr uint8_t kExampleSerifPercent = 34;               // about 21 px tall
-constexpr int kOutline = 2;
+using namespace lab::ui;
+namespace str = lab::pager::strings;
 
-int textWidth(DisplayManager &display, const char *text, int scale) {
-  return display.canvasTinyTextWidth(text, scale);
+constexpr int kGapPx = 12;             // between neighbouring fields on one row
+constexpr int kRightFieldGapPx = 18;   // before a dim right-hand field (an age, a countdown)
+constexpr int kRowInsetPx = 6;         // a meter row's text inside its band
+// Lanes and the ask halves end 4 px above the footer rule.
+constexpr int kBodyContentBottom = kBodyBottom - 4;  // 142
+// The hero lane: text inset one margin inside its box.
+constexpr int kHeroTextX = 2 * kMarginX;                // 24
+constexpr int kHeroTextRight = kRightX - kMarginX;      // 616
+constexpr int kHeroLabelY = kBodyRowY0 + 10;            // 40
+constexpr int kHeroStatusY = kBodyRowY0 + 50;           // 80
+constexpr int kHeroNoteY = kBodyRowY0 + 4 * kRowPitch;  // 118, the last body row
+constexpr int kLinkDotPx = 10;
+constexpr int kBodyH = kBodyBottom - kBodyTop;
+constexpr int kGlyphH = kTinyGlyphHeight;
+constexpr uint8_t kSerifPercents[] = {100, 60, 48};  // card and ask options
+constexpr uint8_t kExampleSerifPercent = 38;  // the first-run curl line
+constexpr int kReplayTrackY = 161;     // progress track y 161..166
+constexpr int kReplayTrackH = 5;
+constexpr int kReplayBodyBottom = 158;
+constexpr size_t kFooterWords = 6;
+// The first-run example. Serif: the tiny font has no '='.
+constexpr char kCurlExample[] = "curl rsvp-bar.local/say -d msg=hi";
+
+// The four colours one screen uses. An inverted urgent card swaps them.
+struct Ink {
+  uint16_t bg;
+  uint16_t ink;
+  uint16_t dim;
+  uint16_t accent;
+};
+
+Ink themeInk(DisplayManager &d) {
+  return {d.themeBackground(), d.themeWord(), d.themeDim(), d.themeFocus()};
 }
 
-void textLeft(DisplayManager &display, const char *text, int x, int y, uint16_t color,
-              int scale = kSmallScale) {
-  display.canvasTinyText(text, x, y, color, scale);
+int tinyW(DisplayManager &d, const String &s, int scale = kScaleBody) {
+  return s.isEmpty() ? 0 : d.canvasTinyTextWidth(s, scale);
 }
 
-void textRight(DisplayManager &display, const char *text, int rightX, int y, uint16_t color,
-               int scale = kSmallScale) {
-  display.canvasTinyText(text, rightX - textWidth(display, text, scale), y, color, scale);
-}
+// --- Chrome ----------------------------------------------------------------
 
-void textCentered(DisplayManager &display, const char *text, int centerX, int y, uint16_t color,
-                  int scale) {
-  display.canvasTinyText(text, centerX - textWidth(display, text, scale) / 2, y, color, scale);
-}
-
-// The large-text rule: tiny font at the largest scale from 18 down to 4 that
-// fits when every character has a 5x7 glyph, otherwise the reader's serif at
-// 100% (shrunk only as far as needed to fit the box).
-void drawLarge(DisplayManager &display, const char *text, int left, int width, int top, int height,
-               uint16_t color, int maxWidth) {
-  const size_t length = std::strlen(text);
-  if (length == 0) {
-    return;
-  }
-  maxWidth = std::min(maxWidth, width);
-  if (allInTinySet(text)) {
-    int scale = tinyScaleToFit(length, maxWidth, height);
-    if (scale == 0) {
-      // Too long even at the smallest "large" scale: keep shrinking so it is
-      // at least all on screen.
-      scale = kTinyScaleMin - 1;
-      while (scale > 1 && tinyTextWidth(length, scale) > maxWidth) {
-        --scale;
-      }
-    }
-    const int textW = tinyTextWidth(length, scale);
-    display.canvasTinyText(text, left + (width - textW) / 2,
-                           top + (height - kTinyGlyphHeight * scale) / 2, color, scale);
-    return;
-  }
-
-  const String serif(text);
-  int percent = 100;
-  const int fullHeight = display.canvasSerifLineHeight(100);
-  if (fullHeight > height && fullHeight > 0) {
-    percent = std::max<int>(kSerifMinPercent, 100 * height / fullHeight);
-  }
-  int textW = display.canvasSerifTextWidth(serif, static_cast<uint8_t>(percent));
-  if (textW > maxWidth && textW > 0) {
-    percent = std::max<int>(kSerifMinPercent, percent * maxWidth / textW);
-    textW = display.canvasSerifTextWidth(serif, static_cast<uint8_t>(percent));
-    while (textW > maxWidth && percent > kSerifMinPercent) {
-      --percent;
-      textW = display.canvasSerifTextWidth(serif, static_cast<uint8_t>(percent));
-    }
-  }
-  const int lineHeight = display.canvasSerifLineHeight(static_cast<uint8_t>(percent));
-  display.canvasSerifText(serif, left + (width - textW) / 2, top + (height - lineHeight) / 2, color,
-                          static_cast<uint8_t>(percent));
-}
-
-// The link corner, right-aligned at `rightX`. Returns the x where it starts,
-// so a caller can keep its own text clear of it.
-int drawLink(DisplayManager &display, const Link &link, int rightX, int y, uint16_t strong,
-             uint16_t weak, uint16_t alarm) {
-  int x = rightX;
-  if (!link.online) {
-    textRight(display, "OFFLINE", x, y, alarm);
-    x -= textWidth(display, "OFFLINE", kSmallScale);
+// The corner every screen shares, so silence can be trusted: a dot toggling
+// once a second while reachable, "OFFLINE" when not; "DND" before it while the
+// list's do-not-disturb is on. Returns the x where it starts.
+int drawLink(DisplayManager &d, const Ink &c, const PagerSession &session, const PagerNet &net,
+             uint32_t nowMs) {
+  int x = kRightX;
+  if (net.online()) {
+    const bool beat = ((nowMs / kSlowRedrawMs) & 1u) == 0;
+    x -= kLinkDotPx;
+    d.canvasFillRect(x, kHeaderTextY + (kGlyphH * kScaleBody - kLinkDotPx) / 2, kLinkDotPx,
+                     kLinkDotPx, beat ? c.ink : c.dim);
   } else {
-    x -= kBeatDotSize;
-    display.canvasFillRect(x, y + (kSmallHeight - kBeatDotSize) / 2, kBeatDotSize, kBeatDotSize,
-                           link.beat ? strong : weak);
+    textRight(d, str::kOffline, x, kHeaderTextY, c.accent);
+    x -= tinyW(d, str::kOffline);
   }
-  if (link.dnd) {
-    x -= 12;
-    textRight(display, "DND", x, y, alarm);
-    x -= textWidth(display, "DND", kSmallScale);
+  if (session.presenter.manualDnd()) {
+    x -= kGapPx;
+    textRight(d, str::kDnd, x, kHeaderTextY, c.ink);
+    x -= tinyW(d, str::kDnd);
   }
-  return x - 12;
+  return x;
 }
 
-void outlineRect(DisplayManager &display, int x, int y, int width, int height, uint16_t color) {
-  display.canvasFillRect(x, y, width, kOutline, color);
-  display.canvasFillRect(x, y + height - kOutline, width, kOutline, color);
-  display.canvasFillRect(x, y, kOutline, height, color);
-  display.canvasFillRect(x + width - kOutline, y, kOutline, height, color);
+// Header band: left text, then (optionally) extra right-hand text before the link.
+void drawHeader(DisplayManager &d, const Ink &c, const String &left, uint16_t leftColor,
+                const PagerSession &session, const PagerNet &net, uint32_t nowMs,
+                const String &extra = String(), uint16_t extraColor = 0) {
+  d.canvasFillRect(0, 0, kScreenW, kHeaderBottom, c.bg);
+  int right = drawLink(d, c, session, net, nowMs);
+  if (!extra.isEmpty()) {
+    right -= kGapPx;
+    textRight(d, extra, right, kHeaderTextY, extraColor);
+    right -= tinyW(d, extra);
+  }
+  text(d, left, kMarginX, kHeaderTextY, leftColor, kScaleBody, right - kGapPx - kMarginX);
 }
 
-void drawLane(DisplayManager &display, const Lane &lane, uint32_t nowMs, int top, int barHeight,
-              int maxScale, int noteY, int noteRightX) {
-  const int width = display.canvasWidth();
-  const int barX = kMargin;
-  const int barW = width - 2 * kMargin;
-  const bool stale = MeterBoard::isStale(lane, nowMs);
-  const uint16_t ink = stale ? display.themeDim() : display.themeWord();
-  const bool pulseHigh = ((nowMs / kMeterPulseMs) & 1u) == 0;
+// Footer band: left text and a dim right field (an age, "+2 WAITING").
+void drawFooter(DisplayManager &d, const Ink &c, const String &left, uint16_t leftColor,
+                const String &right, uint16_t rightColor) {
+  d.canvasFillRect(0, kFooterTop, kScreenW, kScreenH - kFooterTop, c.bg);
+  const int rightW = tinyW(d, d.canvasFitTinyText(right, kScreenW / 2 - kMarginX, kScaleBody));
+  textRight(d, right, kRightX, kFooterTextY, rightColor);
+  text(d, left, kMarginX, kFooterTextY, leftColor, kScaleBody,
+       kRightX - kMarginX - (rightW > 0 ? rightW + kRightFieldGapPx : 0));
+}
 
-  // Fill: how far along, or for a lane with no maximum, what state it is in.
-  const int inner = barW - 2 * kOutline;
+// A centred footer note in any colour (ui::footerNote is ink or accent only).
+void footerCentered(DisplayManager &d, const String &note, uint16_t color) {
+  d.canvasFillRect(0, kFooterTop, kScreenW, kScreenH - kFooterTop, d.themeBackground());
+  textCentered(d, note, kFooterTextY, color);
+}
+
+String ageOf(const Message &message, uint32_t nowMs) {
+  char age[20];
+  formatMessageAge(message, nowMs, lab::clock::epochUtc(), age, sizeof(age));
+  return String(age);
+}
+
+String firstWordsOf(const char *text) {
+  char words[kFooterWords * (kMaxTokenChars + 1)];
+  firstWords(text, kFooterWords, words, sizeof(words));
+  return String(words);
+}
+
+String unreadLabel(size_t unread) {
+  char out[16];
+  std::snprintf(out, sizeof(out), str::kNewFormat, static_cast<unsigned>(unread));
+  return String(out);
+}
+
+String addressLine(const PagerNet &net) {
+  return String(str::kHostName) + "  " + net.ip();
+}
+
+// --- Large text --------------------------------------------------------------
+
+// Centred in the body at one tiny scale: the biggest of minScale..17 that fits.
+void heroTiny(DisplayManager &d, const String &s, uint16_t color, int minScale) {
+  const int scale = std::max(minScale, tinyScaleToFit(s.length(), kLargeTextMaxWidthPx, kBodyH,
+                                                      minScale, kTinyScaleMax));
+  d.canvasTinyText(s, (kScreenW - tinyW(d, s, scale)) / 2,
+                   kBodyTop + (kBodyH - kGlyphH * scale) / 2, color, scale);
+}
+
+// The first serif size of kSerifPercents at which every line fits w x h.
+uint8_t serifFit(DisplayManager &d, const String *lines, int count, int w, int h) {
+  for (uint8_t pct : kSerifPercents) {
+    bool fits = d.canvasSerifLineHeight(pct) * count <= h;
+    for (int i = 0; i < count && fits; ++i) {
+      fits = d.canvasSerifTextWidth(lines[i], pct) <= w;
+    }
+    if (fits) {
+      return pct;
+    }
+  }
+  return kSerifPercents[sizeof(kSerifPercents) - 1];
+}
+
+// One or two lines centred in the box (x, y, w, h): tiny at `scale` when every
+// character has a glyph, otherwise the reader serif on the same breaks.
+void drawLines(DisplayManager &d, const String *lines, int count, int scale, int x, int y, int w,
+               int h, uint16_t color, bool tiny) {
+  if (tiny) {
+    const int gap = scale;  // one glyph pixel between the lines
+    const int blockH = count * kGlyphH * scale + (count - 1) * gap;
+    for (int i = 0; i < count; ++i) {
+      d.canvasTinyText(lines[i], x + (w - tinyW(d, lines[i], scale)) / 2,
+                       y + (h - blockH) / 2 + i * (kGlyphH * scale + gap), color, scale);
+    }
+    return;
+  }
+  const uint8_t pct = serifFit(d, lines, count, w, h);
+  const int lineH = d.canvasSerifLineHeight(pct);
+  const int top = y + (h - count * lineH) / 2;
+  for (int i = 0; i < count; ++i) {
+    d.canvasSerifText(lines[i], x + (w - d.canvasSerifTextWidth(lines[i], pct)) / 2,
+                      top + i * lineH, color, pct);
+  }
+}
+
+// --- Idle ----------------------------------------------------------------------
+
+// The footer rotation: the message footer, the address, then every degraded note.
+struct FooterItem {
+  String left;
+  String right;
+  uint16_t color = 0;
+  bool centred = false;  // a note
+  bool problem = false;  // accent, via ui::footerNote
+};
+
+size_t idleFooterItems(DisplayManager &d, const PagerSession &session, const PagerNet &net,
+                       uint32_t nowMs, FooterItem *items, size_t cap) {
+  size_t n = 0;
+  auto add = [&](const FooterItem &item) {
+    if (n < cap) {
+      items[n++] = item;
+    }
+  };
+  const Message *newest = session.queue.newest(0);
+  if (newest != nullptr) {
+    FooterItem item;
+    item.left = session.queue.unreadCount() > 0 ? String(str::kTapToRead) : firstWordsOf(newest->text);
+    item.right = ageOf(*newest, nowMs);
+    item.color = d.themeDim();
+    add(item);
+  }
+  if (!net.ip().isEmpty() && newest != nullptr) {  // with no history the body shows it
+    FooterItem item;
+    item.left = addressLine(net);
+    item.color = d.themeDim();
+    add(item);
+  }
+  auto note = [&](const char *text, bool problem) {
+    FooterItem item;
+    item.left = text;
+    item.centred = true;
+    item.problem = problem;
+    item.color = problem ? d.themeFocus() : d.themeDim();
+    add(item);
+  };
+  if (log::status() == log::Status::NoCard) {
+    note(str::kNoteNoSdCard, true);
+  } else if (log::status() == log::Status::WriteFailed) {
+    note(str::kNoteStorageError, true);
+  }
+  if (!session.speakerOk) {
+    note(str::kNoteNoSpeaker, true);
+  }
+  if (!session.imuOk) {
+    note(str::kNoteNoMotion, true);
+  }
+  if (net.online() && !net.mdnsUp()) {
+    note(str::kNoteNoNameLookup, true);
+  }
+  if (session.accessKey[0] != '\0') {
+    note(str::kNoteKeyRequired, false);
+  }
+  if (session.imuOk && !session.flip.calibrated()) {
+    note(str::kNoteLearnFlat, false);
+  }
+  if (!lab::clock::valid()) {
+    note(str::kNoteClockNotSet, false);
+  }
+  return n;
+}
+
+void idle(DisplayManager &d, const PagerSession &session, const PagerNet &net, uint32_t nowMs) {
+  const Ink c = themeInk(d);
+  d.canvasClear();
+  String left = str::kTitle;
+  const bool clockOk = lab::clock::valid();
+  if (clockOk) {
+    left += "  ";
+    left += lab::clock::formatLocal(false);
+  }
+  drawHeader(d, c, left, c.dim, session, net, nowMs);
+
+  const size_t unread = session.queue.unreadCount();
+  if (session.queue.count() == 0) {
+    // First run: how to send the first message.
+    if (net.online()) {
+      textCentered(d, addressLine(net), kNoticeHeadY, c.ink, kScaleHeadline);
+    } else {
+      textCentered(d, str::kNoWifiRetrying, kNoticeHeadY, c.accent, kScaleHeadline);
+    }
+    const int lineH = d.canvasSerifLineHeight(kExampleSerifPercent);
+    const int w = d.canvasSerifTextWidth(kCurlExample, kExampleSerifPercent);
+    d.canvasSerifText(kCurlExample, (kScreenW - w) / 2,
+                      kNoticeDetailY + kGlyphH * kScaleBody / 2 - lineH / 2, c.dim,
+                      kExampleSerifPercent);
+    textCentered(d, str::kSwipeForOptions, kNoticeActionY, c.dim);
+  } else if (unread > 0) {
+    heroTiny(d, unreadLabel(unread), c.ink, 5);
+  } else if (clockOk) {
+    const String local = lab::clock::formatLocal(true);  // "2026-12-21 14:05"
+    heroTiny(d, local.substring(local.length() - 5), c.ink, 5);
+  } else {
+    textCentered(d, str::kNothingNew, kBodyTop + (kBodyH - kGlyphH * kScaleDisplay) / 2, c.dim,
+                 kScaleDisplay);
+  }
+
+  FooterItem items[10];
+  const size_t count = idleFooterItems(d, session, net, nowMs, items, 10);
+  if (count == 0) {
+    return;
+  }
+  const FooterItem &item = items[(nowMs / kFooterRotateMs) % count];
+  if (item.centred && item.problem) {
+    footerNote(d, item.left, true);
+  } else if (item.centred) {
+    footerCentered(d, item.left, item.color);
+  } else {
+    drawFooter(d, c, item.left, item.color, item.right, c.dim);
+  }
+}
+
+// --- Card ----------------------------------------------------------------------
+
+void card(DisplayManager &d, const PagerSession &session, const PagerNet &net,
+          const Message &message, uint32_t nowMs) {
+  const Presenter &presenter = session.presenter;
+  const CardLayout layout = cardLayout(message.text);
+  String lines[2] = {String(message.text).substring(0, layout.line1Len),
+                     String(message.text).substring(layout.line2Start,
+                                                    layout.line2Start + layout.line2Len)};
+  const int lineCount = layout.line2Len > 0 ? 2 : 1;
+  const bool tiny = allInTinySet(message.text);
+
+  const bool urgent = presenter.cardUrgent();
+  const bool pulseOn = presenter.cardUrgentPulsing(nowMs) && ((nowMs / kUrgentPulseMs) & 1u) == 0;
+  // Serif glyphs are anti-aliased against the theme background, so a serif
+  // card cannot be inverted: its header and footer bands are, instead.
+  Ink chrome = themeInk(d);
+  uint16_t bodyBg = chrome.bg;
+  uint16_t headline = urgent ? chrome.accent : chrome.ink;
+  if (pulseOn) {
+    const Ink inverted = {chrome.accent, chrome.bg, chrome.bg, chrome.bg};
+    if (tiny) {
+      bodyBg = chrome.accent;
+      headline = chrome.bg;
+    }
+    chrome = inverted;
+  }
+  d.canvasFillRect(0, kBodyTop, kScreenW, kBodyH, bodyBg);
+
+  String title = message.title[0] != '\0' ? String(message.title)
+                                          : String(urgent ? str::kUrgent : str::kMessage);
+  drawHeader(d, chrome, title, urgent ? chrome.accent : chrome.dim, session, net, nowMs);
+  drawLines(d, lines, lineCount, layout.scale, kMarginX, kBodyTop, kLargeTextMaxWidthPx, kBodyH,
+            headline, tiny);
+
+  char hint[48];
+  const size_t words = countWords(message.text);
+  if (message.unread && !layout.whole) {
+    std::snprintf(hint, sizeof(hint), str::kMoreWordsFormat,
+                  static_cast<unsigned>(words > layout.wordsShown ? words - layout.wordsShown : 0));
+  } else {
+    std::snprintf(hint, sizeof(hint), "%s", message.unread ? str::kTapToClear : str::kTapToClose);
+  }
+  String right;
+  const size_t waiting = session.queue.pendingCount();
+  if (waiting > 0) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), str::kWaitingFormat, static_cast<unsigned>(waiting));
+    right = buf;
+  } else {
+    right = ageOf(message, nowMs);
+  }
+  drawFooter(d, chrome, hint, chrome.dim, right, chrome.dim);
+}
+
+// --- Replay --------------------------------------------------------------------
+
+// One font and one size per replayed message, chosen when its replay starts
+// (the first frame of a message not seen before) and kept for every word, so
+// the ORP letter never moves.
+struct ReplayFit {
+  uint16_t id = 0;
+  uint32_t textHash = 0;
+  bool tiny = false;
+  int scale = kReplayScaleMin;          // tiny font
+  uint8_t serifPercent = 100;           // reader serif
+};
+
+uint32_t hashText(const char *text) {
+  uint32_t hash = 2166136261u;
+  for (const char *p = text; *p != '\0'; ++p) {
+    hash = (hash ^ static_cast<uint8_t>(*p)) * 16777619u;
+  }
+  return hash;
+}
+
+// The largest of kSerifPercents at which every word, its ORP letter's left
+// edge at kReplayAnchorX, stays inside kReplayLeftPx..kReplayRightPx; the
+// smallest when none does (the word is then shifted inside the margins).
+uint8_t replaySerifPercent(DisplayManager &d, const char *text) {
+  const size_t words = countWords(text);
+  char word[kWordBufferSize];
+  for (uint8_t pct : kSerifPercents) {
+    bool fits = d.canvasSerifLineHeight(pct) <= kReplayBodyBottom;
+    for (size_t i = 0; i < words && fits; ++i) {
+      wordAt(text, i, word, sizeof(word));
+      const String all(word);
+      const int left = kReplayAnchorX - d.canvasSerifTextWidth(all.substring(0, orpIndex(word)), pct);
+      fits = left >= kReplayLeftPx && left + d.canvasSerifTextWidth(all, pct) <= kReplayRightPx;
+    }
+    if (fits) {
+      return pct;
+    }
+  }
+  return kSerifPercents[sizeof(kSerifPercents) - 1];
+}
+
+const ReplayFit &replayFit(DisplayManager &d, const Message &message) {
+  static ReplayFit fit;
+  const uint32_t hash = hashText(message.text);
+  if (fit.id != message.id || fit.textHash != hash) {
+    fit.id = message.id;
+    fit.textHash = hash;
+    fit.tiny = allInTinySet(message.text);
+    if (fit.tiny) {
+      fit.scale = replayTinyScale(message.text);
+    } else {
+      fit.serifPercent = replaySerifPercent(d, message.text);
+    }
+  }
+  return fit;
+}
+
+void replay(DisplayManager &d, const PagerSession &session, uint32_t nowMs) {
+  const Ink c = themeInk(d);
+  const Presenter &presenter = session.presenter;
+  d.canvasClear();
+  const Message *message = presenter.card();
+  const size_t index = presenter.replayIndex(nowMs);
+  char word[kWordBufferSize] = "";
+  if (message != nullptr) {
+    wordAt(message->text, index, word, sizeof(word));
+  }
+  const size_t orp = orpIndex(word);
+  const String all(word);
+  const String prefix = all.substring(0, orp);
+  const String focus = all.substring(orp, orp + 1);
+  const String suffix = all.substring(orp + 1);
+  const ReplayFit *fit = message != nullptr ? &replayFit(d, *message) : nullptr;
+  if (fit != nullptr && fit->tiny) {
+    const int scale = fit->scale;
+    const int x = replayWordX(word, scale);
+    const int y = (kReplayBodyBottom - kGlyphH * scale) / 2;
+    const int advance = kTinyGlyphAdvance * scale;
+    d.canvasTinyText(prefix, x, y, c.ink, scale);
+    d.canvasTinyText(focus, x + static_cast<int>(prefix.length()) * advance, y, c.accent, scale);
+    d.canvasTinyText(suffix, x + static_cast<int>(prefix.length() + focus.length()) * advance, y,
+                     c.ink, scale);
+  } else if (fit != nullptr && !all.isEmpty()) {
+    const uint8_t pct = fit->serifPercent;
+    const int prefixW = d.canvasSerifTextWidth(prefix, pct);
+    const int focusW = d.canvasSerifTextWidth(focus, pct);
+    const int totalW = d.canvasSerifTextWidth(all, pct);
+    int x = kReplayAnchorX - prefixW;
+    x = std::max(kReplayLeftPx, std::min(x, kReplayRightPx - totalW));
+    const int y = (kReplayBodyBottom - d.canvasSerifLineHeight(pct)) / 2;
+    d.canvasSerifText(prefix, x, y, c.ink, pct);
+    d.canvasSerifText(focus, x + prefixW, y, c.accent, pct);
+    d.canvasSerifText(suffix, x + prefixW + focusW, y, c.ink, pct);
+  }
+  // A thin progress track, so the length of the message is never a surprise.
+  const int trackW = kRightX - kMarginX;
+  d.canvasFillRect(kMarginX, kReplayTrackY + kReplayTrackH / 2, trackW, 1, c.dim);
+  const size_t total = presenter.replayWordCount();
+  if (total > 0) {
+    const int done = static_cast<int>(static_cast<uint32_t>(trackW) * (index + 1) / total);
+    d.canvasFillRect(kMarginX, kReplayTrackY, std::min(done, trackW), kReplayTrackH, c.ink);
+  }
+}
+
+// --- Meters ----------------------------------------------------------------------
+
+struct LaneInk {
+  uint16_t text;
+  uint16_t fill;
+  int fillFrom = 0;  // px inside the box
   int fillW = 0;
-  uint16_t fill = display.blend(display.themeWord(), 96);
-  if (lane.state == LaneState::Failed) {
-    fillW = inner;
-    fill = display.blend(display.themeFocus(), 150);
-  } else if (lane.state == LaneState::Done) {
-    fillW = inner;
-    fill = display.blend(display.themeWord(), 130);
-  } else if (lane.determinate) {
-    fillW = inner * MeterBoard::percent(lane) / 100;
-    if (lane.state == LaneState::Waiting) {
-      fill = display.blend(display.themeWord(), pulseHigh ? 110 : 50);
-    }
-  } else {
-    fillW = inner;
-    fill = display.blend(display.themeWord(),
-                         lane.state == LaneState::Waiting ? (pulseHigh ? 110 : 30) : 50);
-  }
-  if (stale) {
-    fill = display.blend(display.themeDim(), 60);  // greyed
-  }
-  outlineRect(display, barX, top, barW, barHeight, ink);
-  if (fillW > 0) {
-    display.canvasFillRect(barX + kOutline, top + kOutline, fillW, barHeight - 2 * kOutline, fill);
-  }
+};
 
-  // Label left, status right, at the largest scale at which both fit.
+// What a lane's bar shows inside a box innerW px wide.
+LaneInk laneInk(DisplayManager &d, const Lane &lane, uint32_t nowMs, int innerW) {
+  const Ink c = themeInk(d);
+  LaneInk out{c.ink, c.bg};
+  if (lane.state == LaneState::Done) {
+    out = {c.bg, c.ink, 0, innerW};  // solid, text in the background colour
+    return out;
+  }
+  if (lane.state == LaneState::Failed) {
+    out = {c.accent, c.bg, 0, 0};
+    return out;
+  }
+  const int pct = MeterBoard::percent(lane);
+  const int proportional = pct >= 0 ? innerW * pct / 100 : innerW;
+  if (MeterBoard::isStale(lane, nowMs)) {
+    out = {c.dim, d.blend(c.dim, kAlphaMid), 0, proportional};
+    return out;
+  }
+  if (lane.state == LaneState::Waiting) {
+    const bool pulsing = elapsedMs(nowMs, lane.stateSinceMs) < kMeterPulseForMs;
+    const bool on = !pulsing || ((nowMs / kMeterPulseMs) & 1u) == 0;
+    out = {c.accent, d.blend(c.accent, kAlphaFaint), 0, on ? proportional : 0};
+    return out;
+  }
+  if (lane.determinate) {
+    out = {c.ink, d.blend(c.ink, kAlphaFaint), 0, proportional};
+    return out;
+  }
+  // Running with no maximum: an 80 px segment sweeping 40 px per redraw.
+  constexpr int kSweepW = 80;
+  constexpr int kSweepStep = 40;
+  const int span = innerW + kSweepW;
+  const int head = static_cast<int>((nowMs / kMeterRedrawMs) * kSweepStep % span) - kSweepW;
+  const int from = std::max(0, head);
+  const int to = std::min(innerW, head + kSweepW);
+  out = {c.ink, d.blend(c.ink, kAlphaMid), from, std::max(0, to - from)};
+  return out;
+}
+
+void fillLane(DisplayManager &d, const LaneInk &lane, int x, int y, int h) {
+  if (lane.fillW > 0) {
+    d.canvasFillRect(x + lane.fillFrom, y, lane.fillW, h, lane.fill);
+  }
+}
+
+void heroLane(DisplayManager &d, const Lane &lane, uint32_t nowMs) {
+  const Ink c = themeInk(d);
+  constexpr int kBoxY = bodyRowY(0);  // 30
+  constexpr int kBoxH = kBodyContentBottom - kBoxY;
+  constexpr int kInset = 2;
+  const int boxW = kRightX - kMarginX;
+  outlineRect(d, kMarginX, kBoxY, boxW, kBoxH, kInset, c.dim);
+  const LaneInk ink = laneInk(d, lane, nowMs, boxW - 2 * kInset);
+  fillLane(d, ink, kMarginX + kInset, kBoxY + kInset, kBoxH - 2 * kInset);
   char status[48];
   MeterBoard::formatStatus(lane, nowMs, status, sizeof(status));
-  const int room = barW - 4 * kMargin;
-  int scale = maxScale;
-  while (scale > kSmallScale &&
-         (textWidth(display, lane.label, scale) + textWidth(display, status, scale) + 2 * kMargin > room ||
-          kTinyGlyphHeight * scale > barHeight - 3 * kOutline)) {
-    --scale;
-  }
-  const int textY = top + (barHeight - kTinyGlyphHeight * scale) / 2;
-  textLeft(display, lane.label, barX + 2 * kMargin, textY, ink, scale);
-  textRight(display, status, barX + barW - 2 * kMargin, textY, ink, scale);
+  text(d, lane.label, kHeroTextX, kHeroLabelY, ink.text, kScaleHeadline, kHeroTextRight - kHeroTextX);
+  textRight(d, status, kHeroTextRight, kHeroStatusY, ink.text, kScaleDisplay);
+  text(d, lane.note, kHeroTextX, kHeroNoteY, lane.state == LaneState::Done ? ink.text : c.dim,
+       kScaleBody, kHeroTextRight - kHeroTextX);
+}
 
+void rowLane(DisplayManager &d, const Lane &lane, int row, uint32_t nowMs) {
+  const Ink c = themeInk(d);
+  const int y = bodyRowY(row);
+  const int bandY = y - 3;
+  constexpr int kBandH = 20;
+  const int bandW = kRightX - kMarginX;
+  const LaneInk ink = laneInk(d, lane, nowMs, bandW);
+  fillLane(d, ink, kMarginX, bandY, kBandH);
+  if (lane.state == LaneState::Failed) {
+    outlineRect(d, kMarginX, bandY, bandW, kBandH, 1, c.dim);
+  }
+  char status[48];
+  MeterBoard::formatStatus(lane, nowMs, status, sizeof(status));
+  const int statusRight = kRightX - kRowInsetPx;
+  textRight(d, status, statusRight, y, ink.text);
+  String left = lane.label;
   if (lane.note[0] != '\0') {
-    // Keep the note clear of the link corner on the last lane.
-    char note[kMaxNoteChars + 1];
-    copyText(note, sizeof(note), lane.note);
-    size_t length = std::strlen(note);
-    while (length > 0 && barX + textWidth(display, note, kSmallScale) > noteRightX) {
-      note[--length] = '\0';
+    left += "  ";
+    left += lane.note;
+  }
+  text(d, left, kMarginX + kRowInsetPx, y, ink.text, kScaleBody,
+       statusRight - tinyW(d, status) - kGapPx - (kMarginX + kRowInsetPx));
+}
+
+void meters(DisplayManager &d, const PagerSession &session, const PagerNet &net, uint32_t nowMs) {
+  const Ink c = themeInk(d);
+  const MeterBoard &board = session.meters;
+  d.canvasClear();
+  const size_t unread = session.queue.unreadCount();
+  drawHeader(d, c, str::kTitle, c.dim, session, net, nowMs, unread > 0 ? unreadLabel(unread) : "",
+             c.ink);
+  bool finishedOrStale = false;
+  const size_t count = std::min(board.count(), kMaxMeters);
+  for (size_t i = 0; i < kMaxMeters; ++i) {
+    const Lane *lane = board.displayLane(i);
+    if (lane == nullptr) {
+      break;
     }
-    textLeft(display, note, barX, noteY, display.themeDim());
+    finishedOrStale = finishedOrStale || lane->finished() || MeterBoard::isStale(*lane, nowMs);
+    if (count == 1) {
+      heroLane(d, *lane, nowMs);
+    } else {
+      rowLane(d, *lane, static_cast<int>(i), nowMs);
+    }
+  }
+  const Message *newest = session.queue.newest(0);
+  if (finishedOrStale) {
+    drawFooter(d, c, str::kTapToClearFinished, c.dim, newest ? ageOf(*newest, nowMs) : "", c.dim);
+  } else if (newest != nullptr) {
+    drawFooter(d, c, firstWordsOf(newest->text), c.dim, ageOf(*newest, nowMs), c.dim);
+  }
+}
+
+// --- Ask -------------------------------------------------------------------------
+
+void ask(DisplayManager &d, const PagerSession &session, const PagerNet &net, uint32_t nowMs) {
+  const Ink c = themeInk(d);
+  const AskState &state = session.ask;
+  const Presenter &presenter = session.presenter;
+  const bool expired = presenter.expiredShowing();
+  const int flashSide = presenter.askFlashSide();
+  d.canvasClear();
+
+  // Header: the question, and the countdown while it can still be answered.
+  String countdown;
+  if (state.pending()) {
+    char buf[12];
+    core::formatCountdown(state.remainingSeconds(nowMs), buf, sizeof(buf));
+    countdown = buf;
+  }
+  const int questionW = kRightX - (countdown.isEmpty() ? 0 : tinyW(d, countdown) + kRightFieldGapPx) - kMarginX;
+  const size_t perLine = static_cast<size_t>(questionW / (kTinyGlyphAdvance * kScaleBody));
+  const char *question = state.question();
+  const size_t length = std::strlen(question);
+  textRight(d, countdown, kRightX, kHeaderTextY, c.dim);
+  int halvesTop = bodyRowY(0);
+  if (length <= perLine) {
+    text(d, question, kMarginX, kHeaderTextY, c.ink, kScaleBody, questionW);
+  } else {
+    // Too long for the header: it continues on the first body row.
+    const size_t first = twoLineBreak(question, perLine);
+    const char *rest = question + first;
+    while (*rest == ' ') {
+      ++rest;
+    }
+    text(d, String(question).substring(0, first), kMarginX, kHeaderTextY, c.ink, kScaleBody,
+         questionW);
+    text(d, rest, kMarginX, bodyRowY(0), c.ink);
+    halvesTop = bodyRowY(1);
+  }
+  constexpr int kHalvesBottom = kBodyContentBottom;
+  const int halvesH = kHalvesBottom - halvesTop;
+
+  // While a tilt is held, its half fills from the outer edge toward the divider.
+  const int tiltSide = state.pending() && state.tiltArmed() ? state.tiltSide() : -1;
+  if (tiltSide >= 0) {
+    const int fillW = static_cast<int>(state.tiltProgress(nowMs) * static_cast<float>(kAskSplitX - 1));
+    const int x = tiltSide == 0 ? 0 : kScreenW - fillW;
+    d.canvasFillRect(x, halvesTop, fillW, halvesH, d.blend(c.ink, kAlphaMid));
+  }
+  const bool blinkOn = ((nowMs / kAskBlinkMs) & 1u) == 0;
+  for (int side = 0; side < 2; ++side) {
+    const int left = side == 0 ? 0 : kAskSplitX + 1;
+    const int width = side == 0 ? kAskSplitX - 1 : kScreenW - left;
+    const char *option = state.option(side);
+    const bool tiny = allInTinySet(option);
+    uint16_t color = c.ink;
+    if (expired) {
+      color = d.blend(c.dim, kAlphaMid);
+    } else if (flashSide >= 0 && flashSide != side) {
+      color = c.dim;
+    } else if (flashSide == side && blinkOn) {
+      if (tiny) {
+        d.canvasFillRect(left, halvesTop, width, halvesH, c.ink);
+        color = c.bg;
+      } else {
+        outlineRect(d, left + 2, halvesTop, width - 4, halvesH, 2, c.ink);
+      }
+    }
+    const String line(option);
+    const int boxW = width - 2 * kGapPx;
+    const int scale = std::max(kScaleBody, tinyScaleToFit(line.length(), boxW, halvesH, kScaleBody,
+                                                          kTinyScaleMax));
+    drawLines(d, &line, 1, scale, left + kGapPx, halvesTop, boxW, halvesH, color, tiny);
+  }
+  d.canvasFillRect(kAskSplitX - 1, halvesTop, 2, halvesH, c.dim);
+
+  if (expired) {
+    footerCentered(d, str::kExpired, c.dim);
+  } else if (flashSide >= 0) {
+    footerNote(d, str::kAnswerSent, false);
+  } else if (session.imuOk && !state.tiltArmed()) {
+    footerCentered(d, str::kLevelToTilt, c.dim);
+  } else {
+    footerCentered(d, str::kAskHint, c.dim);
   }
 }
 
 }  // namespace
 
-void notice(DisplayManager &display, const char *line1, const char *line2) {
-  display.canvasClear();
-  display.canvasTinyTextCentered(line1, 58, display.themeWord(), 3);
-  if (line2 != nullptr && line2[0] != '\0') {
-    display.canvasTinyTextCentered(line2, 100, display.themeDim(), kSmallScale);
-  }
-  display.canvasFlush();
-}
-
-void idle(DisplayManager &display, const IdleModel &model) {
-  const int width = display.canvasWidth();
-  const uint16_t word = display.themeWord();
-  const uint16_t dim = display.themeDim();
-  const uint16_t focus = display.themeFocus();
-  char line[96];
-
-  display.canvasClear();
-  textLeft(display, "PAGER", kMargin, 6, word, 3);
-  drawLink(display, model.link, width - kMargin, 8, word, dim, focus);
-
-  // The address is always shown: mDNS does not work on every network.
-  if (model.ip[0] != '\0') {
-    std::snprintf(line, sizeof(line), "%s.LOCAL   %s", model.hostName, model.ip);
-    textLeft(display, line, kMargin, 36, word);
-  } else {
-    std::snprintf(line, sizeof(line), "%s.LOCAL   WAITING FOR WI-FI", model.hostName);
-    textLeft(display, line, kMargin, 36, focus);
-  }
-
-  // The example is drawn with the reader font: the tiny font has no lower
-  // case and no '=', and curl's options are case sensitive.
-  std::snprintf(line, sizeof(line), "curl %s.local/say -d msg=hi", model.hostName);
-  display.canvasSerifText(line, kMargin, 58, dim, kExampleSerifPercent);
-
-  if (model.link.dnd) {
-    std::snprintf(line, sizeof(line), "DO NOT DISTURB - %u WAITING - SWIPE FOR MENU",
-                  static_cast<unsigned>(model.waiting));
-    textLeft(display, line, kMargin, 92, focus);
-  } else if (model.unread > 0) {
-    std::snprintf(line, sizeof(line), "%u UNREAD - SWIPE UP OR DOWN FOR HISTORY",
-                  static_cast<unsigned>(model.unread));
-    textLeft(display, line, kMargin, 92, focus);
-  } else {
-    textLeft(display, "NOTHING NEW - SWIPE UP OR DOWN FOR HISTORY", kMargin, 92, dim);
-  }
-
-  if (model.lastLine[0] != '\0') {
-    textLeft(display, model.lastLine, kMargin, 114, word);
-  }
-  if (model.note[0] != '\0') {
-    textLeft(display, model.note, kMargin, kFooterY, model.noteIsProblem ? focus : dim);
-  }
-  display.canvasFlush();
-}
-
-void card(DisplayManager &display, const Message &message, const CardModel &model) {
-  const int width = display.canvasWidth();
-  const int height = display.canvasHeight();
-  char headline[kHeadlineBufferSize];
-  cardHeadline(message.text, headline, sizeof(headline));
-
-  // Serif glyphs are anti-aliased against the theme background, so a serif
-  // headline cannot sit on the focus colour: it gets inverted bands instead
-  // of a fully inverted card.
-  const bool fullInvert = model.inverted && allInTinySet(headline);
-  const bool bands = model.inverted && !fullInvert;
-  const uint16_t background = display.themeBackground();
-  const uint16_t focus = display.themeFocus();
-
-  display.canvasClear();
-  uint16_t headlineInk = model.urgent ? focus : display.themeWord();
-  uint16_t chromeInk = model.urgent ? focus : display.themeDim();
-  uint16_t beatWeak = display.themeDim();
-  if (fullInvert) {
-    display.canvasFillRect(0, 0, width, height, focus);
-    headlineInk = background;
-    chromeInk = background;
-    beatWeak = display.blend(focus, 120);
-  } else if (bands) {
-    display.canvasFillRect(0, 0, width, kBodyTop - 2, focus);
-    display.canvasFillRect(0, kFooterY - 4, width, height - (kFooterY - 4), focus);
-    chromeInk = background;
-    beatWeak = display.blend(focus, 120);
-  }
-
-  const char *title = message.title[0] != '\0' ? message.title : (model.urgent ? "URGENT" : "MESSAGE");
-  textLeft(display, title, kMargin, kTopRowY, chromeInk);
-  drawLink(display, model.link, width - kMargin, kTopRowY, chromeInk, beatWeak, chromeInk);
-
-  drawLarge(display, headline, 0, width, kBodyTop, kBodyHeight, headlineInk, kLargeTextMaxWidthPx);
-
-  char hint[64];
-  if (model.moreWords > 0) {
-    std::snprintf(hint, sizeof(hint), "+%u WORDS - TAP OR PICK UP TO READ",
-                  static_cast<unsigned>(model.moreWords));
-  } else if (message.unread) {
-    std::snprintf(hint, sizeof(hint), "TAP TO CLEAR");
-  } else {
-    std::snprintf(hint, sizeof(hint), "TAP TO CLOSE");
-  }
-  textLeft(display, hint, kMargin, kFooterY, chromeInk);
-
-  // One or the other: both would run into the hint on the left.
-  char right[24];
-  if (model.waiting > 0) {
-    std::snprintf(right, sizeof(right), "+%u WAITING", static_cast<unsigned>(model.waiting));
-  } else {
-    copyText(right, sizeof(right), model.age);
-  }
-  textRight(display, right, width - kMargin, kFooterY, chromeInk);
-  display.canvasFlush();
-}
-
-void newCount(DisplayManager &display, size_t total, const char *hint, const Link &link) {
-  const int width = display.canvasWidth();
-  char big[16];
-  std::snprintf(big, sizeof(big), "%u NEW", static_cast<unsigned>(total));
-  display.canvasClear();
-  drawLink(display, link, width - kMargin, kTopRowY, display.themeWord(), display.themeDim(),
-           display.themeFocus());
-  drawLarge(display, big, 0, width, kBodyTop, kBodyHeight, display.themeWord(), kLargeTextMaxWidthPx);
-  if (hint != nullptr && hint[0] != '\0') {
-    textCentered(display, hint, width / 2, kFooterY, display.themeDim(), kSmallScale);
-  }
-  display.canvasFlush();
-}
-
-void replayWord(DisplayManager &display, const char *word, size_t index, size_t wordCount) {
-  const int width = display.canvasWidth();
-  display.canvasClear();
-  drawLarge(display, word, 0, width, 8, 144, display.themeWord(), kLargeTextMaxWidthPx);
-  // A thin progress line, so the length of the message is never a surprise.
-  const int trackW = width - 2 * kMargin;
-  display.canvasFillRect(kMargin, 163, trackW, 1, display.themeDim());
-  if (wordCount > 0) {
-    const int done = static_cast<int>((static_cast<uint32_t>(trackW) * (index + 1)) / wordCount);
-    display.canvasFillRect(kMargin, 161, std::min(done, trackW), 5, display.themeWord());
-  }
-  display.canvasFlush();
-}
-
-void meters(DisplayManager &display, const MeterBoard &board, uint32_t nowMs, const Link &link) {
-  const int width = display.canvasWidth();
-  const int height = display.canvasHeight();
-  const size_t lanes = std::max<size_t>(1, std::min(board.count(), kMaxMeters));
-
-  // One lane: a fat 120 px bar. Two or three: stacked.
-  int laneHeight = height;
-  int barOffset = 8;
-  int barHeight = 120;
-  int maxScale = 5;
-  int noteOffset = 136;
-  if (lanes == 2) {
-    laneHeight = height / 2;
-    barOffset = 4;
-    barHeight = 58;
-    maxScale = 4;
-    noteOffset = 66;
-  } else if (lanes >= 3) {
-    laneHeight = height / 3;
-    barOffset = 2;
-    barHeight = 36;
-    maxScale = 3;
-    noteOffset = 41;
-  }
-
-  display.canvasClear();
-  const int lastNoteY = static_cast<int>(lanes - 1) * laneHeight + noteOffset;
-  const int linkLeft = drawLink(display, link, width - kMargin, lastNoteY, display.themeWord(),
-                                display.themeDim(), display.themeFocus());
-  for (size_t i = 0; i < lanes; ++i) {
-    const Lane *lane = board.displayLane(i);
-    if (lane == nullptr) {
-      break;
-    }
-    const int top = static_cast<int>(i) * laneHeight;
-    drawLane(display, *lane, nowMs, top + barOffset, barHeight, maxScale, top + noteOffset,
-             i + 1 == lanes ? linkLeft : width - kMargin);
-  }
-  display.canvasFlush();
-}
-
-void ask(DisplayManager &display, const AskState &askState, uint32_t nowMs, int flashSide,
-         bool flashOn) {
-  const int width = display.canvasWidth();
-  const uint16_t word = display.themeWord();
-  const uint16_t dim = display.themeDim();
-  const uint16_t background = display.themeBackground();
-  constexpr int kQuestionHeight = 34;
-  constexpr int kQuestionLineGap = 3;  // between the two lines of a long question
-  constexpr int kHalvesTop = 44;
-  constexpr int kHalvesHeight = 104;
-
-  display.canvasClear();
-
-  // Countdown on the right; the question takes the rest of the top row.
-  char countdown[16] = "";
-  if (askState.pending()) {
-    char remaining[12];
-    formatDuration(askState.remainingSeconds(nowMs), remaining, sizeof(remaining));
-    std::snprintf(countdown, sizeof(countdown), "%s", remaining);
-  }
-  const int countdownW = textWidth(display, countdown, kSmallScale);
-  textRight(display, countdown, width - kMargin, 12, dim);
-  const int questionW = width - 3 * kMargin - countdownW;
-  const char *question = askState.question();
-  if (allInTinySet(question)) {
-    const size_t length = std::strlen(question);
-    int scale = 4;
-    while (scale > kSmallScale && tinyTextWidth(length, scale) > questionW) {
-      --scale;
-    }
-    if (tinyTextWidth(length, scale) <= questionW) {
-      textLeft(display, question, kMargin, 4 + (kQuestionHeight - kTinyGlyphHeight * scale) / 2, word,
-               scale);
-    } else {
-      // Too long for one line even at the smallest scale (kMaxQuestionChars is
-      // more than fits beside the countdown): two lines, never off the screen.
-      const size_t perLine =
-          static_cast<size_t>(std::max(1, questionW / (kTinyGlyphAdvance * kSmallScale)));
-      const size_t first = twoLineBreak(question, perLine);
-      char line[kMaxQuestionChars + 1];
-      copyText(line, std::min(sizeof(line), first + 1), question);
-      textLeft(display, line, kMargin, kTopRowY, word);
-      const char *rest = question + first;
-      while (*rest == ' ') {
-        ++rest;
+void draw(DisplayManager &display, const PagerSession &session, const PagerNet &net,
+          uint32_t nowMs) {
+  const Presenter &presenter = session.presenter;
+  switch (presenter.view()) {
+    case View::Dark:
+      dark(display);
+      return;
+    case View::Ask:
+      ask(display, session, net, nowMs);
+      return;
+    case View::Replay:
+      replay(display, session, nowMs);
+      return;
+    case View::Card:
+      if (const Message *message = presenter.card()) {
+        card(display, session, net, *message, nowMs);
+        return;
       }
-      copyText(line, std::min(sizeof(line), perLine + 1), rest);  // clipped if it still overflows
-      textLeft(display, line, kMargin, kTopRowY + kSmallHeight + kQuestionLineGap, word);
-    }
-  } else {
-    drawLarge(display, question, kMargin, questionW, 4, kQuestionHeight, word, questionW);
+      break;  // folded on the next tick; the idle screen meanwhile
+    case View::Meters:
+      meters(display, session, net, nowMs);
+      return;
+    case View::Idle:
+    default:
+      break;
   }
-
-  display.canvasFillRect(0, kHalvesTop - 4, width, 1, dim);
-  display.canvasFillRect(kAskSplitX - 1, kHalvesTop, 2, kHalvesHeight, dim);
-
-  for (int side = 0; side < 2; ++side) {
-    const int left = side == 0 ? 0 : kAskSplitX;
-    const int halfWidth = side == 0 ? kAskSplitX - 1 : width - kAskSplitX;
-    const bool chosen = flashSide == side;
-    uint16_t ink = flashSide >= 0 && !chosen ? dim : word;
-    if (chosen && flashOn && allInTinySet(askState.option(side))) {
-      display.canvasFillRect(left + 4, kHalvesTop, halfWidth - 8, kHalvesHeight, word);
-      ink = background;
-    } else if (chosen) {
-      outlineRect(display, left + 4, kHalvesTop, halfWidth - 8, kHalvesHeight, word);
-    }
-    drawLarge(display, askState.option(side), left, halfWidth, kHalvesTop, kHalvesHeight, ink,
-              halfWidth - 4 * kMargin);
-  }
-
-  const char *hint = flashSide >= 0 ? "ANSWER SENT" : "TAP A SIDE, OR TILT THAT END DOWN AND HOLD";
-  textCentered(display, hint, width / 2, kFooterY, dim, kSmallScale);
-  display.canvasFlush();
+  idle(display, session, net, nowMs);
 }
 
-void calibrate(DisplayManager &display, bool flatNow) {
-  display.canvasClear();
-  display.canvasTinyTextCentered("LAY ME FLAT, SCREEN UP, AND TAP", 34, display.themeWord(), 3);
-  display.canvasTinyTextCentered("ONCE, SO FACE-DOWN CAN MEAN DO NOT DISTURB", 76, display.themeDim(),
-                                 kSmallScale);
-  display.canvasTinyTextCentered(flatNow ? "FLAT - TAP NOW" : "NOT FLAT YET", 108,
-                                 flatNow ? display.themeWord() : display.themeFocus(), kSmallScale);
-  display.canvasTinyTextCentered("NO TAP: SKIPPED FOR NOW, ASKED AGAIN NEXT TIME", 140,
-                                 display.themeDim(), kSmallScale);
-  display.canvasFlush();
+void connecting(DisplayManager &display, const char *ssid, int dots) {
+  String detail(ssid);
+  for (int i = 0; i < dots; ++i) {
+    detail += '.';
+  }
+  notice(display, strings::kConnecting, detail, "", false);
 }
 
 void dark(DisplayManager &display) {
   display.canvasFillRect(0, 0, display.canvasWidth(), display.canvasHeight(), 0x0000);
-  display.canvasFlush();
 }
 
 }  // namespace lab::pager::screens
