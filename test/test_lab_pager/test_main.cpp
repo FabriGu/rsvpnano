@@ -5,12 +5,14 @@
 #include <cstdio>
 #include <cstring>
 
+#include "lab/core/TinyText.h"
 #include "lab/pager/core/AccessKey.h"
 #include "lab/pager/core/AskState.h"
 #include "lab/pager/core/ChimeLimiter.h"
 #include "lab/pager/core/FlipDetector.h"
 #include "lab/pager/core/MessageQueue.h"
 #include "lab/pager/core/MeterBoard.h"
+#include "lab/pager/core/PagerStrings.h"
 #include "lab/pager/core/PagerText.h"
 #include "lab/pager/core/PagerTuning.h"
 #include "lab/pager/core/Presenter.h"
@@ -2486,6 +2488,77 @@ void test_presenter_revision_changes_only_when_something_did() {
   TEST_ASSERT_EQUAL_STRING("card", viewName(rig.presenter.view()));
 }
 
+
+// ---------------------------------------------------------------------------
+// Screens: strings, ages, the replay anchor
+// ---------------------------------------------------------------------------
+
+void test_pager_strings_are_tiny_caps_and_short() {
+  TEST_ASSERT_TRUE(strings::kStringCount > 30);
+  for (size_t i = 0; i < strings::kStringCount; ++i) {
+    const char *text = strings::kAllStrings[i];
+    TEST_ASSERT_TRUE_MESSAGE(allInTinySet(text), text);
+    TEST_ASSERT_TRUE_MESSAGE(std::strlen(text) <= lab::core::kTinyTextMaxChars, text);
+    TEST_ASSERT_NULL_MESSAGE(std::strpbrk(text, "'=@[]|$^~{}"), text);
+    for (size_t c = 0; text[c] != '\0'; ++c) {
+      const bool formatSpec = c > 0 && text[c - 1] == '%';  // "%u"
+      TEST_ASSERT_FALSE_MESSAGE(!formatSpec && text[c] >= 'a' && text[c] <= 'z', text);
+    }
+  }
+}
+
+void test_orp_index_boundaries() {
+  // Mirrors DisplayManager orpOrdinalForLength: n <= 1 -> 0, <= 5 -> 1,
+  // <= 9 -> 2, <= 13 -> 3, else 4.
+  TEST_ASSERT_EQUAL_UINT(0, orpIndex("A"));
+  TEST_ASSERT_EQUAL_UINT(1, orpIndex("ABCDE"));           // 5
+  TEST_ASSERT_EQUAL_UINT(2, orpIndex("ABCDEF"));          // 6
+  TEST_ASSERT_EQUAL_UINT(2, orpIndex("ABCDEFGHI"));       // 9
+  TEST_ASSERT_EQUAL_UINT(3, orpIndex("ABCDEFGHIJ"));      // 10
+  TEST_ASSERT_EQUAL_UINT(3, orpIndex("ABCDEFGHIJKLM"));   // 13
+  TEST_ASSERT_EQUAL_UINT(4, orpIndex("ABCDEFGHIJKLMN"));  // 14
+  // Counted over word characters: leading punctuation is skipped.
+  TEST_ASSERT_EQUAL_UINT(2, orpIndex("\"hello"));
+  TEST_ASSERT_EQUAL_UINT(1, orpIndex("hi!"));
+  TEST_ASSERT_EQUAL_UINT(0, orpIndex(""));
+  TEST_ASSERT_EQUAL_UINT(0, orpIndex("..."));
+  TEST_ASSERT_EQUAL_UINT(0, orpIndex(nullptr));
+}
+
+void test_replay_scale_keeps_the_orp_in_place() {
+  // Short words: the largest scale, every ORP letter's left edge at 256.
+  TEST_ASSERT_EQUAL_INT(kReplayScaleMax, replayTinyScale("go now"));
+  const int scale = replayTinyScale("go now");
+  TEST_ASSERT_EQUAL_INT(kReplayAnchorX, replayWordX("go", scale) + 1 * kTinyGlyphAdvance * scale);
+  TEST_ASSERT_EQUAL_INT(kReplayAnchorX, replayWordX("now", scale) + 1 * kTinyGlyphAdvance * scale);
+  // One long word lowers the scale for the whole message.
+  const int smaller = replayTinyScale("go international");
+  TEST_ASSERT_TRUE(smaller < kReplayScaleMax && smaller >= kReplayScaleMin);
+  const int x = replayWordX("international", smaller);
+  TEST_ASSERT_TRUE(x >= kReplayLeftPx);
+  TEST_ASSERT_TRUE(x + tinyTextWidth(13, smaller) <= kReplayRightPx);
+  // A word that cannot fit anchored at 4 is shifted back inside the margins.
+  const char *huge = "ABCDEFGHIJKLMNOPQRSTUVWX";  // 24: the longest token
+  TEST_ASSERT_EQUAL_INT(kReplayScaleMin, replayTinyScale(huge));
+  const int hx = replayWordX(huge, kReplayScaleMin);
+  TEST_ASSERT_TRUE(hx >= kReplayLeftPx);
+  TEST_ASSERT_TRUE(hx + tinyTextWidth(24, kReplayScaleMin) <= kReplayRightPx);
+}
+
+void test_message_age_format() {
+  MessageQueue queue;
+  queue.push(Priority::Normal, "", "fresh", 1000, kEpoch);
+  char age[20];
+  formatMessageAge(*queue.newest(0), 30000, kEpoch, age, sizeof(age));
+  TEST_ASSERT_EQUAL_STRING("NOW", age);
+  formatMessageAge(*queue.newest(0), 1000 + 125000, kEpoch, age, sizeof(age));
+  TEST_ASSERT_EQUAL_STRING("2M AGO", age);
+  // From an earlier session with the clock unset: no age at all.
+  queue.restore(Priority::Normal, "", "old", 0);
+  TEST_ASSERT_EQUAL_UINT(0, formatMessageAge(*queue.newest(0), 5000, kEpoch, age, sizeof(age)));
+  TEST_ASSERT_EQUAL_STRING("", age);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_queue_hands_out_urgent_first_then_oldest);
@@ -2588,5 +2661,10 @@ int main(int, char **) {
   RUN_TEST(test_presenter_history_replay_and_clear);
   RUN_TEST(test_presenter_flood_never_leaves_a_dangling_card);
   RUN_TEST(test_presenter_revision_changes_only_when_something_did);
+
+  RUN_TEST(test_pager_strings_are_tiny_caps_and_short);
+  RUN_TEST(test_orp_index_boundaries);
+  RUN_TEST(test_replay_scale_keeps_the_orp_in_place);
+  RUN_TEST(test_message_age_format);
   return UNITY_END();
 }

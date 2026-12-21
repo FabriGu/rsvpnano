@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "lab/core/LabFormat.h"
 #include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerText.h"
 
@@ -200,6 +201,19 @@ bool messageAgeSeconds(const Message &message, uint32_t nowMs, uint32_t nowEpoch
     return true;
   }
   return false;
+}
+
+size_t formatMessageAge(const Message &message, uint32_t nowMs, uint32_t nowEpoch, char *out,
+                        size_t cap) {
+  if (out == nullptr || cap == 0) {
+    return 0;
+  }
+  out[0] = '\0';
+  uint32_t seconds = 0;
+  if (!messageAgeSeconds(message, nowMs, nowEpoch, seconds)) {
+    return 0;  // no age rather than a wrong one
+  }
+  return core::formatAge(seconds, out, cap);
 }
 
 size_t formatLogLine(const Message &message, char *out, size_t cap) {

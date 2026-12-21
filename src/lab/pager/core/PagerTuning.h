@@ -96,7 +96,6 @@ constexpr size_t kMaxKeyChars = 64;       // key=... in /config/pager.conf
 
 // --- Power -----------------------------------------------------------------
 constexpr uint8_t kLowBatteryExitPercent = 10;
-constexpr uint32_t kExitNoticeMs = 2000;  // a "why I am leaving" screen stays this long
 
 // --- Messages --------------------------------------------------------------
 constexpr size_t kHistorySize = 20;      // messages kept in memory and listed
