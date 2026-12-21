@@ -61,6 +61,7 @@ void Tube::resume(uint32_t nowMs) {
   session_.damOn = false;
   sim_.clearDam();
   tracker_.cancel();
+  timer_.resume(nowMs);
   session_.dirty = true;
 }
 
@@ -73,6 +74,8 @@ bool Tube::update(Host &host, uint32_t nowMs, const String &problem) {
     composeOverlay(host.display(), nowMs, problem);
     if (session_.dirty) {
       drawFrame(host.display(), nowMs);
+    } else {
+      session_.lastFrameMs = nowMs;  // nothing to draw: look again in one frame interval, not every pass
     }
   }
   logDiagnostics(nowMs);
@@ -215,6 +218,7 @@ void Tube::composeOverlay(DisplayManager &display, uint32_t nowMs, const String 
   status.problem = problem;
   status.imuStale = session_.imuStale;
   status.timer = timer_.state();
+  status.turnOver = timer_.tippedEmpty();
   status.timerMs = status.timer == TimerState::Idle ? timer_.durationMs() : timer_.remainingMs();
   status.timeUp = session_.doneNote && since(nowMs, session_.doneMs) < kDoneNoteMs;
   status.hint = !session_.hintDone && since(nowMs, session_.enteredMs) < kHintMs;

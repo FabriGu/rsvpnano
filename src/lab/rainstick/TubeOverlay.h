@@ -78,6 +78,7 @@ struct TubeStatus {
   TimerState timer = TimerState::Off;
   uint32_t timerMs = 0;  // shown as M:SS: the full duration when Idle, else what is left
   bool timeUp = false;   // the TIME UP note is still due
+  bool turnOver = false; // stood on end with nothing on top (Idle: the sand end is down)
   bool hint = false;
 };
 TubeOverlay::Content tubeFooter(const DisplayManager &display, const TubeStatus &status);

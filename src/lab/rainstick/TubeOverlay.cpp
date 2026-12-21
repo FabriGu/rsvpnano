@@ -16,10 +16,11 @@ constexpr int kFieldGapPx = 18;  // between a left and a right box's text
 constexpr char kHint[] = "TILT TO POUR - SWIPE FOR OPTIONS";
 constexpr char kSandPaused[] = " - SAND PAUSED";
 constexpr char kStandToStart[] = "STAND ON END TO START";
+constexpr char kTurnOver[] = "TURN IT OVER TO START";
 constexpr char kPausedTip[] = "PAUSED - TIP TO RUN";
 constexpr char kTimeUp[] = "TIME UP - FLIP TO GO AGAIN";
 static_assert(core::tinyTextOk(kHint) && core::tinyTextOk(kSandPaused) && core::tinyTextOk(kStandToStart) &&
-                  core::tinyTextOk(kPausedTip) && core::tinyTextOk(kTimeUp) && core::tinyTextOk(kWatchTheSand),
+                  core::tinyTextOk(kTurnOver) && core::tinyTextOk(kPausedTip) && core::tinyTextOk(kTimeUp) && core::tinyTextOk(kWatchTheSand),
               "tiny font");
 
 // Resting grain shades: themeWord at these alphas; moving grains are full ink.
@@ -131,7 +132,7 @@ TubeOverlay::Content tubeFooter(const DisplayManager &display, const TubeStatus 
     core::formatCountdown((status.timerMs + 999u) / 1000u, clock, sizeof(clock));
     content.right = clock;
     if (status.timer == TimerState::Idle) {
-      content.left = kStandToStart;
+      content.left = status.turnOver ? kTurnOver : kStandToStart;
     } else if (status.timer == TimerState::Paused) {
       content.left = kPausedTip;
     }

@@ -11,6 +11,7 @@ void SandTimer::configure(uint32_t durationMs) {
   lastMeterMs_ = 0;
   runDir_ = 0;
   lastLeft_ = 0;
+  tippedEmpty_ = false;
 }
 
 SandTimer::Step SandTimer::update(float g, int grainsLeftOfNeck, uint32_t nowMs) {
@@ -22,6 +23,7 @@ SandTimer::Step SandTimer::update(float g, int grainsLeftOfNeck, uint32_t nowMs)
   const bool tipped = std::fabs(g) >= kTimerTipG;
   const int dir = g >= 0.0f ? 1 : -1;
   const int uphill = dir > 0 ? grainsLeftOfNeck : kGrainCount - grainsLeftOfNeck;
+  tippedEmpty_ = tipped && uphill <= 0;
 
   if (state_ != TimerState::Running) {
     // Idle, Paused or Done: tipped with sand on top (for Done: turned over).
@@ -32,14 +34,18 @@ SandTimer::Step SandTimer::update(float g, int grainsLeftOfNeck, uint32_t nowMs)
     }
     return step;
   }
-  if (!tipped) {
-    state_ = TimerState::Paused;
-    return step;
+  if (tipped) {
+    runDir_ = dir;  // the side on top is the one being run
   }
-  runDir_ = dir;
-  if (uphill <= 0) {
+  // Empty before flat: a bar laid down right after the last grain went
+  // through still finishes.
+  if ((runDir_ > 0 ? grainsLeftOfNeck : kGrainCount - grainsLeftOfNeck) <= 0) {
     state_ = TimerState::Done;
     step.done = true;
+    return step;
+  }
+  if (!tipped) {
+    state_ = TimerState::Paused;
     return step;
   }
   const uint32_t due = (nowMs - lastMeterMs_) / intervalMs_;

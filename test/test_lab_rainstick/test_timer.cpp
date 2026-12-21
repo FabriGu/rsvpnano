@@ -28,8 +28,10 @@ void test_timer_states_and_metering() {
 
   // Lying flat, or tipped with nothing uphill: still Idle.
   TEST_ASSERT_EQUAL_INT(0, timer.update(0.2f, kGrainCount, 0).meters);
+  TEST_ASSERT_FALSE(timer.tippedEmpty());
   TEST_ASSERT_EQUAL_INT(0, timer.update(-1.0f, kGrainCount, 10).meters);
   TEST_ASSERT_TRUE(timer.state() == TimerState::Idle);
+  TEST_ASSERT_TRUE(timer.tippedEmpty());  // stood on end, sand end down: the footer says turn it over
 
   // Stood on end, sand on top: Running, one grain per 25 ms toward +x.
   SandTimer::Step step = timer.update(0.45f, kGrainCount, 100);
@@ -83,6 +85,29 @@ void test_timer_states_and_metering() {
   TEST_ASSERT_EQUAL_INT(-1, step.meterDir);
   step = timer.update(-0.9f, kGrainCount, 14000);
   TEST_ASSERT_TRUE(step.done);
+}
+
+void test_timer_edges() {
+  SandTimer timer;
+  timer.configure(60000);
+  timer.update(1.0f, 1, 0);  // Running toward +x with one grain left on top
+  TEST_ASSERT_TRUE(timer.state() == TimerState::Running);
+  TEST_ASSERT_FALSE(timer.tippedEmpty());
+  TEST_ASSERT_EQUAL_INT(1, timer.update(1.0f, 1, 25).meters);
+
+  // Laid flat on the very next update, the top side already empty: Done, not
+  // a Paused that tipping could never leave.
+  SandTimer::Step step = timer.update(0.1f, 0, 30);
+  TEST_ASSERT_TRUE(step.done);
+  TEST_ASSERT_TRUE(timer.state() == TimerState::Done);
+
+  // Back from the options list: the time away is not metered.
+  timer.configure(60000);
+  timer.update(1.0f, kGrainCount, 1000);
+  TEST_ASSERT_EQUAL_INT(1, timer.update(1.0f, kGrainCount, 1025).meters);
+  timer.resume(60000);
+  TEST_ASSERT_EQUAL_INT(0, timer.update(1.0f, kGrainCount - 1, 60010).meters);
+  TEST_ASSERT_EQUAL_INT(1, timer.update(1.0f, kGrainCount - 1, 60025).meters);
 }
 
 void test_timer_durations() {
@@ -141,6 +166,7 @@ void runTimerTests() {
   UnitySetTestFile(__FILE__);
   RUN_TEST(test_timer_off);
   RUN_TEST(test_timer_states_and_metering);
+  RUN_TEST(test_timer_edges);
   RUN_TEST(test_timer_durations);
   RUN_TEST(test_note_runs);
 }

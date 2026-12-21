@@ -37,6 +37,7 @@ constexpr const char *kPrefTimer = "rs_timer";   // uchar 0..3: index into kTime
 constexpr char kNothingToPour[] = "NOTHING TO POUR WITH";
 constexpr char kSandNeedsRam[] = "THE SAND NEEDS 42 KB OF RAM";
 constexpr char kNotSaved[] = " NOT SAVED";
+const String kNoProblem;  // passed by reference, so the hot loop copies no String
 static_assert(core::tinyTextOk(kNothingToPour) && core::tinyTextOk(kSandNeedsRam) && core::tinyTextOk(kNotSaved),
               "tiny font");
 
@@ -52,11 +53,13 @@ class RainstickMode final : public Mode {
   const char *id() const override { return "rainstick"; }
   const char *label() const override { return "Rainstick"; }
 
-  // Awake while the timer runs; otherwise for kKeepAwakeMs after the last
-  // touch or a change of the smoothed tilt. Moving sand and a constant sensor
-  // offset never count, so a bar lying on a table still goes to standby.
+  // Awake while the timer runs on the tube (in the options list it is frozen,
+  // so it does not count); otherwise for kKeepAwakeMs after the last touch or
+  // a change of the smoothed tilt. Moving sand and a constant sensor offset
+  // never count, so a bar lying on a table still goes to standby.
   bool keepAwake() const override {
-    return (screen_ == Screen::Tube || screen_ == Screen::Options) && (tube_.timerRunning() || session_.awake);
+    return (screen_ == Screen::Tube && tube_.timerRunning()) ||
+           ((screen_ == Screen::Tube || screen_ == Screen::Options) && session_.awake);
   }
 
   void enter(Host &host, uint32_t nowMs) override {
@@ -120,7 +123,7 @@ class RainstickMode final : public Mode {
       }
       return;  // the sand waits while the list is open
     }
-    if (tube_.update(host, nowMs, problemActive(nowMs) ? session_.problem : String())) {
+    if (tube_.update(host, nowMs, problemActive(nowMs) ? session_.problem : kNoProblem)) {
       session_.notes.start(kDoneRun, nowMs);  // TIME UP
     }
   }

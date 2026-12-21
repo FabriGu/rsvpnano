@@ -46,7 +46,8 @@ tube and list resets the 300 ms tap guard and repaints the whole screen.
 Pour direction is set once for every mode in Lab > Motion check (pref
 `lab_xflip`); volume is the Lab > Volume row.
 
-The device stays awake while the timer runs. Otherwise it stays awake for 60 s
+The device stays awake while the timer runs on the tube (in the options list
+the timer is frozen and does not count). Otherwise it stays awake for 60 s
 after the last touch or the last change of tilt greater than 0.05 g; moving
 sand and a constant sensor offset do not count, so a bar left on a table goes
 to standby as usual.
@@ -61,7 +62,8 @@ starts packed in the left half. Stand the bar on end, left end up:
   for 5M, 250 ms for 10M, 625 ms for 25M. The grain nearest the middle row
   goes through, lands loose on the other side and rains down through the pegs.
 - Flatter than 0.45 g it pauses; tip it again to continue.
-- When the top side is empty it is done: TIME UP, an ascending run of 8 notes
+- When the top side is empty it is done, even if the bar was laid down right
+  after the last grain: TIME UP, an ascending run of 8 notes
   played twice, and one tinted frame. Turn the bar over (the other side is now
   on top) and it runs again the other way.
 - A stall (a slow frame) lets at most 4 grains through at once; the rest of the
@@ -75,6 +77,7 @@ Footer text for the timer (the countdown is M:SS, from what is still on top):
 | State | Footer |
 |---|---|
 | Idle (never run) | left dim `STAND ON END TO START`, right dim the full duration (`5:00`) |
+| Idle, stood on end with the sand end down | left dim `TURN IT OVER TO START`, right dim the full duration |
 | Running | right dim the countdown |
 | Paused | left dim `PAUSED - TIP TO RUN`, right dim the countdown |
 | Done | centred ink note `TIME UP - FLIP TO GO AGAIN` until the next run or 60 s |

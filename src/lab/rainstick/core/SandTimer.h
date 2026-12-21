@@ -34,6 +34,13 @@ class SandTimer {
   // g: the smoothed tilt toward +x. Downhill is +x when g > 0, so the uphill
   // side is then the left one (grainsLeftOfNeck) and grains meter toward +x.
   Step update(float g, int grainsLeftOfNeck, uint32_t nowMs);
+  // Back after a stretch of no updates the timer should not count (the options
+  // list): the next interval starts now, nothing is metered for the time away.
+  void resume(uint32_t nowMs) { lastMeterMs_ = nowMs; }
+
+  // The last update saw the bar tipped past kTimerTipG with nothing uphill:
+  // stood on end the wrong way up.
+  bool tippedEmpty() const { return tippedEmpty_; }
 
   TimerState state() const { return state_; }
   uint32_t durationMs() const { return durationMs_; }
@@ -49,6 +56,7 @@ class SandTimer {
   uint32_t lastMeterMs_ = 0;
   int runDir_ = 0;  // 0 before the first run
   int lastLeft_ = 0;
+  bool tippedEmpty_ = false;
 };
 
 }  // namespace lab::rainstick
