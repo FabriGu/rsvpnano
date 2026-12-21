@@ -13,6 +13,7 @@
 #include "lab/rainstick/core/RainSynth.h"
 #include "lab/rainstick/core/SandRaster.h"
 #include "lab/rainstick/core/SandSim.h"
+#include "lab/rainstick/core/SandTimer.h"
 
 // Shared by the Rainstick host tests (test_sand.cpp, test_synth.cpp,
 // test_artifacts.cpp): a simulation with its own buffers, the structural
@@ -31,9 +32,9 @@ struct Bench {
   std::vector<Grain> grains;
   SandSim sim;
 
-  explicit Bench(uint32_t seed = kSeed) : grid(SandSim::kGridBytes), grains(kGrainCount) {
+  explicit Bench(uint32_t seed = kSeed, bool neck = false) : grid(SandSim::kGridBytes), grains(kGrainCount) {
     sim.attach(grid.data(), grains.data());
-    sim.reset(seed);
+    sim.reset(seed, neck);
   }
 
   void run(float g, int steps) {
@@ -64,14 +65,14 @@ inline bool isGrainCell(uint8_t cell) {
   return type >= kCellGrainFirst && type < kCellGrainFirst + kGrainShades;
 }
 
-// Every structural rule at once: walls and pegs intact, exactly kGrainCount
-// grain cells, one grain per cell, no grain in a wall or peg.
+// Every structural rule at once: walls, pegs and the neck intact, exactly
+// kGrainCount grain cells, one grain per cell, no grain in a wall, peg or neck.
 inline void assertConsistent(const SandSim &sim) {
   int grainCells = 0;
   for (int x = 0; x < kCols; ++x) {
     for (int y = 0; y < kRows; ++y) {
       const uint8_t cell = sim.cell(x, y);
-      const bool solid = y == 0 || y == kRows - 1 || SandSim::pegAt(x, y);
+      const bool solid = y == 0 || y == kRows - 1 || SandSim::pegAt(x, y) || (sim.neckActive() && x == kNeckCol);
       if (solid) {
         TEST_ASSERT_EQUAL_UINT8_MESSAGE(kCellSolid, cell, "wall or peg overwritten");
       } else if (isGrainCell(cell)) {
@@ -88,6 +89,7 @@ inline void assertConsistent(const SandSim &sim) {
     const Grain &grain = sim.grain(i);
     TEST_ASSERT_TRUE_MESSAGE(grain.x < kCols && grain.y >= 1 && grain.y <= kRows - 2, "grain outside the tube");
     TEST_ASSERT_FALSE_MESSAGE(SandSim::pegAt(grain.x, grain.y), "grain inside a peg");
+    TEST_ASSERT_FALSE_MESSAGE(sim.neckActive() && grain.x == kNeckCol, "grain inside the neck");
     TEST_ASSERT_TRUE_MESSAGE(isGrainCell(sim.cell(grain.x, grain.y)), "grain not on a grain cell");
     uint8_t &slot = taken[static_cast<size_t>(grain.x) * kRows + grain.y];
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, slot, "two grains share a cell");
@@ -129,11 +131,15 @@ struct DamWatch {
 inline SandPalette testPalette() {
   SandPalette palette;
   palette.background = 0x0000;
-  palette.solid = 0x8410;
-  palette.grain[0] = 0xFFFF;
-  palette.grain[1] = 0xD69A;
-  palette.grain[2] = 0xAD55;
-  palette.flash = 0xF800;
+  palette.wall = 0x8410;
+  palette.peg = 0x4208;
+  palette.pegGlow[0] = 0xFFFE;
+  palette.pegGlow[1] = 0xCE79;
+  palette.pegGlow[2] = 0x8C71;
+  palette.grainRest[0] = 0xDEFB;
+  palette.grainRest[1] = 0xB5B6;
+  palette.grainRest[2] = 0x94B2;
+  palette.grainMoving = 0xFFFF;
   palette.dam = 0x2104;
   return palette;
 }
@@ -194,6 +200,7 @@ inline float dominantHz(const std::vector<int16_t> &samples, size_t count) {
 
 // Each file registers its own cases; test_main.cpp calls these in order.
 void runSandTests();
+void runTimerTests();
 void runSynthTests();
 void runArtifactTests();
 

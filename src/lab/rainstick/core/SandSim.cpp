@@ -14,6 +14,21 @@ uint8_t shadeFor(uint32_t id) {
   return static_cast<uint8_t>(kCellGrainFirst + ((id * 2246822519u) >> 16) % kGrainShades);
 }
 
+// The row nearest `row` (row itself first, then one above, one below, ...)
+// inside the tube for which ok(row) holds, or -1.
+template <typename Ok>
+int nearestRow(int row, Ok ok) {
+  for (int d = 0; d < kRows; ++d) {
+    if (row - d >= 1 && ok(row - d)) {
+      return row - d;
+    }
+    if (d > 0 && row + d <= kRows - 2 && ok(row + d)) {
+      return row + d;
+    }
+  }
+  return -1;
+}
+
 constexpr int8_t kThrowDx[8] = {1, 1, 0, -1, -1, -1, 0, 1};
 constexpr int8_t kThrowDy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
 
@@ -34,7 +49,6 @@ void SandSim::detach() {
   impactOverflow_ = 0;
   moved_ = 0;
   mobile_ = 0;
-  flashCount_ = 0;
   damActive_ = false;
 }
 
@@ -49,7 +63,8 @@ bool SandSim::pegAt(int x, int y) {
   return (y - first) % kPegSpacingY == 0;
 }
 
-void SandSim::reset(uint32_t seed) {
+void SandSim::reset(uint32_t seed, bool neck) {
+  neck_ = neck;
   rng_.reseed(seed);
   gravity_.reset();
   stepIndex_ = 0;
@@ -57,8 +72,9 @@ void SandSim::reset(uint32_t seed) {
   impactOverflow_ = 0;
   moved_ = 0;
   mobile_ = 0;
-  flashCount_ = 0;
   damActive_ = false;
+  std::memset(pegGlow_, 0, sizeof(pegGlow_));
+  glowing_ = false;
   if (!attached()) {
     return;
   }
@@ -68,7 +84,7 @@ void SandSim::reset(uint32_t seed) {
     grid_[index(x, 0)] = kCellSolid;
     grid_[index(x, kRows - 1)] = kCellSolid;
     for (int y = 1; y < kRows - 1; ++y) {
-      if (pegAt(x, y)) {
+      if (pegAt(x, y) || (neck && x == kNeckCol)) {
         grid_[index(x, y)] = kCellSolid;
       }
     }
@@ -94,11 +110,10 @@ void SandSim::reset(uint32_t seed) {
   }
 }
 
-void SandSim::emitImpact(Grain &grain, uint8_t &cell, ImpactKind kind) {
-  if ((grain.flags & kGrainFlash) == 0) {
-    grain.flags |= kGrainFlash;
-    cell |= kCellFlashBit;
-    ++flashCount_;
+void SandSim::emitImpact(const Grain &grain, ImpactKind kind, int struckX, int struckY) {
+  if (kind == ImpactKind::Peg) {
+    pegGlow_[glowSlot(struckX, struckY)] = 255;
+    glowing_ = true;
   }
   if (impactCount_ >= kMaxImpactsPerStep) {
     ++impactOverflow_;
@@ -202,8 +217,8 @@ void SandSim::step(float inputG) {
     const bool drift = ((random >> 1) & 0x7Fu) < kLaneDriftPer128;
     int targetY = -1;
     bool stoppedHard = false;  // by the tube end or by resting sand
-    if (nextX < 0 || nextX >= kCols) {
-      stoppedHard = true;
+    if (nextX < 0 || nextX >= kCols || (neck_ && nextX == kNeckCol)) {
+      stoppedHard = true;  // the tube end, or the timer neck: never a peg
     } else if (drift && canEnter(nextX, y + first, underDam)) {
       targetY = y + first;
     } else if (canEnter(nextX, y, underDam)) {
@@ -214,7 +229,7 @@ void SandSim::step(float inputG) {
       if (type == kCellSolid) {
         // y is never a wall row, so a solid cell straight ahead is a peg.
         if (grain.run >= kMinRunCells) {
-          emitImpact(grain, *cell, ImpactKind::Peg);
+          emitImpact(grain, ImpactKind::Peg, nextX, y);
         }
       } else if (type >= kCellGrainFirst) {
         stoppedHard = (ahead & kCellMovingBit) == 0;
@@ -229,7 +244,7 @@ void SandSim::step(float inputG) {
     if (targetY < 0) {
       if (stoppedHard) {
         if (grain.run >= kPileRunCells) {
-          emitImpact(grain, *cell, ImpactKind::Pile);
+          emitImpact(grain, ImpactKind::Pile, nextX, y);
         }
         grain.flags = static_cast<uint8_t>(grain.flags & ~kGrainCarried);
       }
@@ -239,7 +254,7 @@ void SandSim::step(float inputG) {
     }
 
     uint8_t *target = &grid_[index(nextX, targetY)];
-    *target = static_cast<uint8_t>((*cell & (kCellTypeMask | kCellFlashBit)) | kCellMovingBit);
+    *target = static_cast<uint8_t>((*cell & kCellTypeMask) | kCellMovingBit);
     *cell = kCellEmpty;
     grain.x = static_cast<uint16_t>(nextX);
     grain.y = static_cast<uint8_t>(targetY);
@@ -259,7 +274,7 @@ int SandSim::scatter() {
     Grain &grain = grains_[i];
     const uint32_t random = rng_.next();
     const uint32_t direction = random >> 29;  // 0..7
-    const int reach = 1 + static_cast<int>((random & 0xFFFFu) % static_cast<uint32_t>(kScatterCells));
+    const int reach = 1 + static_cast<int>(static_cast<uint16_t>(random) % static_cast<uint32_t>(kScatterCells));  // low 16 bits
 
     // Fly over other grains and land on the farthest free cell within reach.
     // A wall, a peg or the tube end stops the throw; so does the dam, except
@@ -312,21 +327,91 @@ void SandSim::setDam(int cellX, int cellY) {
 
 void SandSim::clearDam() { damActive_ = false; }
 
-bool SandSim::clearFlashes() {
-  if (!attached() || flashCount_ == 0) {
+bool SandSim::meterNeck(int dir) {
+  if (!attached() || !neck_ || (dir != 1 && dir != -1)) {
+    return false;
+  }
+  const int fromX = kNeckCol - dir;
+  const int toX = kNeckCol + dir;
+  const int fromY = nearestRow(kNeckRow, [&](int y) { return (grid_[index(fromX, y)] & kCellTypeMask) >= kCellGrainFirst; });
+  if (fromY < 0) {
+    return false;
+  }
+  const int toY = nearestRow(fromY, [&](int y) { return canEnter(toX, y, false); });
+  if (toY < 0) {
     return false;
   }
   for (int i = 0; i < kGrainCount; ++i) {
     Grain &grain = grains_[i];
-    if ((grain.flags & kGrainFlash) == 0) {
+    if (grain.x != fromX || grain.y != fromY) {
       continue;
     }
-    grain.flags = static_cast<uint8_t>(grain.flags & ~kGrainFlash);
-    uint8_t &cell = grid_[index(grain.x, grain.y)];
-    cell = static_cast<uint8_t>(cell & ~kCellFlashBit);
+    uint8_t &from = grid_[index(fromX, fromY)];
+    grid_[index(toX, toY)] = static_cast<uint8_t>((from & kCellTypeMask) | kCellMovingBit);
+    from = kCellEmpty;
+    grain.x = static_cast<uint16_t>(toX);
+    grain.y = static_cast<uint8_t>(toY);
+    grain.run = 0;
+    grain.flags |= kGrainCarried;
+    return true;
   }
-  flashCount_ = 0;
-  return true;
+  return false;  // unreachable while the grid and the grains agree
+}
+
+int SandSim::countBelowX(int x) const {
+  if (!attached()) {
+    return 0;
+  }
+  int count = 0;
+  for (int i = 0; i < kGrainCount; ++i) {
+    count += grains_[i].x < x ? 1 : 0;
+  }
+  return count;
+}
+
+uint8_t SandSim::pegGlow(int x, int y) const {
+  if (!glowing_ || x < 0 || x >= kCols || y < 0 || y >= kRows || !pegAt(x, y) || (neck_ && x == kNeckCol)) {
+    return 0;
+  }
+  return pegGlow_[glowSlot(x, y)];
+}
+
+bool SandSim::decayGlow(uint8_t step) {
+  if (!glowing_) {
+    return false;
+  }
+  bool any = false;
+  for (uint8_t &glow : pegGlow_) {
+    glow = glow > step ? static_cast<uint8_t>(glow - step) : 0;
+    any = any || glow != 0;
+  }
+  glowing_ = any;
+  return any;
+}
+
+void SandSim::glowNearest(int cellX, int cellY) {
+  int bestX = -1;
+  int bestY = -1;
+  int bestDistance = 0;
+  const int column = cellX / kPegSpacingX;
+  for (int c = column - 2; c <= column + 2; ++c) {
+    const int x = c * kPegSpacingX;
+    for (int y = 1; y < kRows - 1; ++y) {
+      if (x < 0 || x >= kCols || !pegAt(x, y) || (neck_ && x == kNeckCol)) {
+        continue;
+      }
+      const int distance = (x - cellX) * (x - cellX) + (y - cellY) * (y - cellY);
+      if (bestX < 0 || distance < bestDistance) {
+        bestX = x;
+        bestY = y;
+        bestDistance = distance;
+      }
+    }
+  }
+  if (bestX >= 0) {
+    pegGlow_[glowSlot(bestX, bestY)] = 255;
+    glowing_ = true;
+  }
 }
 
 float SandSim::meanX() const {

@@ -6,6 +6,7 @@
 
 #include "lab/core/Rng.h"
 #include "lab/rainstick/core/Impact.h"
+#include "lab/rainstick/core/RainstickTuning.h"
 
 // Rainstick sound: every collision the sand reports becomes a short damped
 // resonator voice, synthesised live. Arduino-free, single precision only (the
@@ -29,53 +30,35 @@ constexpr float kMinFreqHz = 100.0f;
 // any input, with one voice or with all ten.
 constexpr float kOutputPeak = 0.45f;
 constexpr int16_t kOutputPeakCounts = 14746;  // ceil(0.45 * 32767); |sample| stays below it
-constexpr float kVoiceMixGain = 0.4f;         // one full-energy voice into the soft clip
-constexpr float kMinImpactAmp = 0.25f;        // amplitude of an energy-0 impact (energy 255 = 1.0)
-constexpr float kPilePitchRatio = 0.5f;       // sand landing: an octave down...
-constexpr float kPileGain = 0.6f;             // ...and softer
 // A voice is freed when it has fallen this far (60 dB): Material::decayMs.
 constexpr float kDecayLn = 6.9078f;
 
-// --- Queue pacing ----------------------------------------------------------
-// The main loop delivers impacts in bursts (three steps after each screen
-// flush). Each block plays half of what is waiting, spread evenly, so a burst
-// becomes a patter instead of a 30 Hz flutter.
-constexpr uint32_t kMaxTriggersPerBlock = 16;
-
 // --- Materials -------------------------------------------------------------
+enum class Voicing : uint8_t {
+  Scale,  // pitch from kPentatonicHz by position along the bar
+  Noise,  // struck with a noise burst at a random centre in fMinHz..fMaxHz
+  Swept,  // fMinHz..fMaxHz by position, +/- kPitchJitter
+};
+
 struct Material {
   const char *name;
-  float fMinHz;
-  float fMaxHz;
-  float decayMs;     // time for a voice to fall 60 dB
-  bool pentatonic;   // pitch from kPentatonicHz by position along the bar
-  bool noiseExcite;  // struck with a noise burst at a random centre frequency
+  Voicing voicing;
+  float fMinHz;                 // 0 for Scale
+  float fMaxHz;                 // 0 for Scale
+  float decayMs;                // time for a voice to fall 60 dB
+  uint8_t maxTriggersPerBlock;  // voices started per block; the rest feed the noise bed
+  uint8_t glowDecayPerFrame;    // how fast a struck peg fades on screen (255: one frame)
 };
 
 constexpr int kMaterialCount = 3;
 extern const Material kMaterials[kMaterialCount];
 
-// C major pentatonic, C6 to E7: a pour plays a glissando along the bar.
+// The C major five-note scale, C6 to E7: a pour plays a glissando along the bar.
 constexpr int kPentatonicNotes = 8;
 constexpr float kPentatonicHz[kPentatonicNotes] = {1046.5f, 1174.7f, 1318.5f, 1568.0f,
                                                    1760.0f, 2093.0f, 2349.3f, 2637.0f};
 constexpr float kPitchJitter = 0.08f;            // SEEDS: +/- 8 % around the by-position pitch
 constexpr uint16_t kNoiseExciteSamples = 24;     // RAIN: 1.5 ms noise burst into the resonator
-
-// --- Noise bed (impacts beyond what the voices can play) ---------------------
-constexpr float kBedAttackMs = 10.0f;    // silence to kBedGainCap
-constexpr float kBedReleaseMs = 180.0f;  // kBedGainCap to silence
-constexpr float kBedGainCap = 0.15f;
-constexpr float kBedFullOverflowPerBlock = 40.0f;  // overflow per block that reaches the cap
-constexpr float kBedHighPassHz = 2500.0f;
-constexpr float kBedMakeupGain = 2.0f;   // brings the band-passed noise back to about unit peak
-
-// --- Thunder (a shake) -----------------------------------------------------
-constexpr float kThunderMs = 350.0f;
-constexpr float kThunderHz = 500.0f;
-constexpr float kThunderBandwidthHz = 150.0f;
-constexpr float kThunderAttackMs = 15.0f;
-constexpr float kThunderGain = 0.9f;  // RMS into the soft clip at the top of the burst
 
 class RainSynth {
  public:
@@ -100,6 +83,9 @@ class RainSynth {
 
   // True when nothing is sounding and nothing is queued (tests).
   bool idle() const;
+  // Audio-task state, for the host tests.
+  int activeVoices() const;
+  float bedTarget() const { return bedTarget_; }
 
  private:
   struct Voice {
@@ -111,11 +97,11 @@ class RainSynth {
     uint16_t exciteLeft = 0;   // excitation samples still to feed
     uint16_t samplesLeft = 0;  // 0 = free
     bool noise = false;
-    uint32_t serial = 0;       // start order: the smallest is the oldest
   };
 
   bool pop(Impact &impact);
   void trigger(const Impact &impact);
+  Voice &pickVoice();
   float noise() {
     return static_cast<float>(static_cast<int32_t>(rng_.next())) * (1.0f / 2147483648.0f);
   }
@@ -130,7 +116,6 @@ class RainSynth {
 
   // Audio task only.
   Voice voices_[kVoiceCount];
-  uint32_t nextSerial_ = 1;
   core::Rng rng_;
   float bedLevel_ = 0.0f;
   float bedTarget_ = 0.0f;

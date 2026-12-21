@@ -110,6 +110,7 @@ namespace `lab::core` or `lab::<pick>`, and has a host test in
 | `lab_boot` | string | mode id to reopen once after boot |
 | `scrn_sv` = 7 | uchar | the existing screensaver key, new value "Quotes" |
 | `rs_mat` | uchar | Rainstick: material |
+| `rs_timer` | uchar | Rainstick: timer 0..3 |
 | `bc_sens`, `bc_day`, `bc_day_ms`, `bc_streak`, `bc_best_ms` | | Bar Crawl: sensitivity, daily run, streak, best time |
 | `lb_text`, `lb_src`, `lb_pace`, `lb_slit`, `lb_sweep`, `lb_color`, `lb_mirror`, `lb_flip`, `lb_grip` | | Light Brush: setup |
 | `pg_zsign` | char | Pager: which way is face up (Auto-start is `lab_boot` = `pager`) |

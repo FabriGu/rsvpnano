@@ -6,12 +6,13 @@
 #include "lab/core/MotionMath.h"
 #include "lab/core/Rng.h"
 #include "lab/rainstick/core/Impact.h"
+#include "lab/rainstick/core/RainstickTuning.h"
 
 // Rainstick sand: a top view of the tube, driven by the LONG AXIS ONLY (no
 // short-axis sign is needed, so an unknown IMU Y sign cannot break it).
 // Arduino-free and deterministic for a given seed; host-tested in
-// test/test_lab_rainstick. Every number a first flash may need to tune is a
-// named constant in this header.
+// test/test_lab_rainstick. Every number a first flash may need to tune is in
+// RainstickTuning.h.
 namespace lab::rainstick {
 
 // --- Grid ------------------------------------------------------------------
@@ -27,54 +28,25 @@ constexpr int kPegEndMarginCols = 6;  // no pegs in the first / last columns
 constexpr int kPegFirstRow = 3;
 constexpr int kPegWallGapRows = 2;    // free rows kept between a peg and a wall
 
+// Peg glow: one byte per peg slot, 255 when struck, faded by decayGlow().
+// Slot (x / kPegSpacingX, y / kPegSpacingY): every peg has its own.
+constexpr int kPegSlotCols = kCols / kPegSpacingX + 1;  // 41
+constexpr int kPegSlotRows = kRows / kPegSpacingY + 1;  // 15
+constexpr int kPegSlots = kPegSlotCols * kPegSlotRows;  // 615 bytes
+
 constexpr int kGrainCount = 2400;
+
+// Sand timer neck: a wall across the tube at mid-bar, rows 1..kRows - 2,
+// overriding the pegs there. Grains cross it only through meterNeck(), which
+// lets them through nearest kNeckRow first (the hole of the hourglass).
+constexpr int kNeckCol = 160;
+constexpr int kNeckRow = 43;
 
 // --- Time ------------------------------------------------------------------
 constexpr int kSimHz = 90;
 constexpr int kMaxStepsPerFrame = 6;       // catch-up cap per main-loop pass
 constexpr uint32_t kMaxElapsedMs = 1000;   // a longer stall is simply dropped
 constexpr float kStepMs = 1000.0f / static_cast<float>(kSimHz);
-
-// --- Gravity and rest (all in g along the bar) ------------------------------
-constexpr float kGravityTauMs = 80.0f;  // low-pass on the tilt input
-// Dead zone. Below this nothing is mobile, ever: it has to sit above the
-// accelerometer's zero-g offset or sand creeps on a flat table. THE knob to
-// raise if it does.
-constexpr float kRestG = 0.12f;
-constexpr float kFullG = 0.50f;            // with kThresholdSpread: where every grain is loose
-constexpr float kThresholdSpread = 0.8f;   // thresholds span kRestG .. kRestG + 0.8 * (kFullG - kRestG)
-constexpr float kRestHysteresisG = 0.03f;  // a loose grain rests again this far below its threshold
-constexpr float kMaxInputG = 1.5f;         // input clamp (a shake reads far more than 1 g)
-
-// A loose grain advances one cell per step with this probability: its speed.
-constexpr float kMoveProbMin = 0.45f;
-constexpr float kMoveProbMax = 1.0f;
-constexpr float kMoveProbFullG = 0.8f;  // tilt at which kMoveProbMax is reached
-
-// Lane drift: of 128 steps, how many times a rolling grain tries a diagonal
-// before going straight. Pegs sit on every third row only, so without this a
-// lone grain is bumped off its first peg into a peg-free row and glides the
-// rest of the bar in silence. Raise it for more notes per grain.
-constexpr uint32_t kLaneDriftPer128 = 8;
-
-// Face erosion: the chance per step, at kFullG, that a resting grain with open
-// space downhill is knocked loose whatever its own threshold (it then rolls
-// until resting sand or the tube end stops it). Scales linearly down to zero
-// at kRestG. This is what keeps a slight tilt trickling instead of stopping
-// once the few loose grains on the pile face have left. Lower it for a
-// sparser trickle; 0 turns it off.
-constexpr float kErodeProbFullG = 0.0005f;
-
-// --- Impacts ---------------------------------------------------------------
-constexpr int kMinRunCells = 3;          // shortest run that makes a peg sound
-constexpr int kPileRunCells = 8;         // shortest run that makes a landing sound
-constexpr int kMaxImpactsPerStep = 24;   // the rest only feed the noise bed
-constexpr int kImpactEnergyBase = 48;    // energy of the shortest audible run
-constexpr int kImpactEnergyPerRunCell = 6;
-
-// --- Interaction -----------------------------------------------------------
-constexpr int kScatterCells = 36;   // longest throw of one shake
-constexpr int kDamRadiusCells = 7;  // finger dam
 
 // --- Cell encoding (one byte per cell) --------------------------------------
 constexpr uint8_t kCellEmpty = 0;
@@ -83,7 +55,6 @@ constexpr uint8_t kCellGrainFirst = 2;  // 2, 3, 4 = the three grain shades
 constexpr uint8_t kGrainShades = 3;
 constexpr uint8_t kCellTypeMask = 0x07;
 constexpr uint8_t kCellMovingBit = 0x40;  // the grain here moved at its last update
-constexpr uint8_t kCellFlashBit = 0x80;   // impact flash, until clearFlashes()
 
 static_assert(kCols == kImpactXCells, "Impact::xCell range must match the grid");
 static_assert(kRows <= 255 && kCols <= 65535, "Grain coordinates are uint8 / uint16");
@@ -97,7 +68,6 @@ struct Grain {
 };
 
 constexpr uint8_t kGrainMobile = 0x01;   // loose by its own threshold
-constexpr uint8_t kGrainFlash = 0x02;
 constexpr uint8_t kGrainCarried = 0x04;  // eroded off the pile face: rolls until stopped hard
 
 // Fixed-rate stepping from real elapsed milliseconds: how many simulation
@@ -144,8 +114,18 @@ class SandSim {
   void detach();
   bool attached() const { return grid_ != nullptr && grains_ != nullptr; }
 
-  // Walls, pegs, and all grains packed column by column against the x = 0 end.
-  void reset(uint32_t seed);
+  // Walls, pegs, and all grains packed column by column against the x = 0 end
+  // (about 29 columns, all left of the neck). neck adds the timer wall.
+  void reset(uint32_t seed, bool neck = false);
+  bool neckActive() const { return neck_; }
+
+  // Moves one grain through the neck toward +x (dir 1) or -x (dir -1): the
+  // grain in column kNeckCol - dir nearest kNeckRow goes to column
+  // kNeckCol + dir, same row if open, else the nearest open row. It arrives
+  // loose (carried). False when there is no grain or no room.
+  bool meterNeck(int dir);
+  // Grains with x below this column.
+  int countBelowX(int x) const;
 
   // One fixed step of 1 / kSimHz s. inputG is gravity toward +x in g, raw: the
   // low-pass is in here.
@@ -181,10 +161,6 @@ class SandSim {
   int mobileCount() const { return mobile_; }  // grains loose by their own threshold (eroded ones not counted)
   float gravity() const { return gravity_.value(); }  // the smoothed tilt, in g
 
-  // Removes every impact flash. True when there was one (the caller owes the
-  // screen one more frame to draw the grains normally again).
-  bool clearFlashes();
-
   // Read access for the renderer and the tests. The grid is column-major so
   // one screen column is one contiguous run of kRows bytes.
   const uint8_t *column(int x) const { return grid_ + static_cast<size_t>(x) * kRows; }
@@ -192,6 +168,16 @@ class SandSim {
   const Grain &grain(int i) const { return grains_[i]; }
   static bool pegAt(int x, int y);
   float meanX() const;
+
+  // Peg glow (0 for a cell that is not a peg). A Peg impact lights the peg it
+  // struck; Pile impacts light nothing.
+  static int glowSlot(int x, int y) { return (x / kPegSpacingX) * kPegSlotRows + y / kPegSpacingY; }
+  uint8_t pegGlow(int x, int y) const;
+  bool glowing() const { return glowing_; }  // any glow above 0
+  // Fades every glow by step (saturating). True while any glow is above 0.
+  bool decayGlow(uint8_t step);
+  // Lights the peg nearest a cell (a tap plucks it).
+  void glowNearest(int cellX, int cellY);
   uint32_t checksum() const;
 
  private:
@@ -205,7 +191,7 @@ class SandSim {
   bool canEnter(int x, int y, bool underDam) const {
     return isOpen(x, y) && (underDam || !damContains(x, y));
   }
-  void emitImpact(Grain &grain, uint8_t &cell, ImpactKind kind);
+  void emitImpact(const Grain &grain, ImpactKind kind, int struckX, int struckY);
 
   uint8_t *grid_ = nullptr;
   Grain *grains_ = nullptr;
@@ -217,7 +203,9 @@ class SandSim {
   uint32_t impactOverflow_ = 0;
   int moved_ = 0;
   int mobile_ = 0;
-  int flashCount_ = 0;
+  uint8_t pegGlow_[kPegSlots] = {};
+  bool glowing_ = false;
+  bool neck_ = false;
   bool damActive_ = false;
   int damX_ = 0;
   int damY_ = 0;

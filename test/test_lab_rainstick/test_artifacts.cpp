@@ -120,7 +120,7 @@ void test_artifacts() {
           TEST_ASSERT_TRUE_MESSAGE(writePpm(base + name, bench.sim, palette), "could not write a PPM frame");
           ++framesWritten;
         }
-        bench.sim.clearFlashes();
+        bench.sim.decayGlow(kMaterials[material].glowDecayPerFrame);  // as the firmware does after a frame
         nextFrameMs += 33;
       }
       renderInto(synth, kBlock, level, &wav);

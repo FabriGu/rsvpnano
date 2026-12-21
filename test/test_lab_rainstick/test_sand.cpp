@@ -89,9 +89,6 @@ void test_conservation_and_exclusion_over_scripted_trace() {
     if (shake || damTouched || step % 7 == 0) {
       assertConsistent(bench.sim);
     }
-    if (step % 3 == 0) {
-      bench.sim.clearFlashes();  // as the renderer does after a frame
-    }
   }
   assertConsistent(bench.sim);
   TEST_ASSERT_GREATER_THAN_UINT32(100, totalImpacts);
@@ -327,7 +324,6 @@ void test_impacts_are_peg_and_pile_hits() {
   uint32_t pegHits = 0;
   uint32_t pileHits = 0;
   uint32_t overflow = 0;
-  int flashedSteps = 0;
   for (int step = 0; step < 1500; ++step) {
     bench.sim.step(0.5f);
     for (int i = 0; i < bench.sim.impactCount(); ++i) {
@@ -342,11 +338,6 @@ void test_impacts_are_peg_and_pile_hits() {
       }
     }
     overflow += bench.sim.impactOverflow();
-    if (bench.sim.impactCount() > 0) {
-      TEST_ASSERT_TRUE(bench.sim.clearFlashes());
-      ++flashedSteps;
-    }
-    TEST_ASSERT_FALSE(bench.sim.clearFlashes());
   }
   char message[96];
   std::snprintf(message, sizeof(message), "one pour: %u peg hits, %u landings, %u over the cap",
@@ -354,11 +345,6 @@ void test_impacts_are_peg_and_pile_hits() {
   TEST_MESSAGE(message);
   TEST_ASSERT_GREATER_THAN_UINT32(500, pegHits);
   TEST_ASSERT_GREATER_THAN_UINT32(50, pileHits);
-  TEST_ASSERT_GREATER_THAN_INT(100, flashedSteps);
-  // After clearFlashes no cell carries the flash bit.
-  for (size_t i = 0; i < SandSim::kGridBytes; ++i) {
-    TEST_ASSERT_EQUAL_UINT8(0, bench.grid[i] & kCellFlashBit);
-  }
 }
 
 void test_peg_hits_spread_along_the_bar() {
@@ -550,7 +536,6 @@ void test_detached_sim_is_inert() {
   sim.reset(1);
   sim.step(0.5f);
   TEST_ASSERT_EQUAL_INT(0, sim.scatter());
-  TEST_ASSERT_FALSE(sim.clearFlashes());
   TEST_ASSERT_EQUAL_INT(0, sim.movedLastStep());
   TEST_ASSERT_EQUAL_UINT32(0, sim.checksum());
 
@@ -609,14 +594,14 @@ void test_raster_column() {
   const SandPalette palette = testPalette();
   uint16_t column[kScreenHeightPx];
 
-  // Column 0 holds grains from wall to wall.
+  // Column 0 holds resting grains from wall to wall.
   rasterColumn(bench.sim, palette, 0, 0, kScreenHeightPx, column);
-  TEST_ASSERT_EQUAL_HEX16(palette.solid, column[0]);
-  TEST_ASSERT_EQUAL_HEX16(palette.solid, column[1]);
-  TEST_ASSERT_EQUAL_HEX16(palette.solid, column[kScreenHeightPx - 1]);
+  TEST_ASSERT_EQUAL_HEX16(palette.wall, column[0]);
+  TEST_ASSERT_EQUAL_HEX16(palette.wall, column[1]);
+  TEST_ASSERT_EQUAL_HEX16(palette.wall, column[kScreenHeightPx - 1]);
   for (int y = kCellPx; y < kScreenHeightPx - kCellPx; ++y) {
     const uint8_t cell = bench.sim.cell(0, y / kCellPx);
-    TEST_ASSERT_EQUAL_HEX16(palette.grain[(cell & kCellTypeMask) - kCellGrainFirst], column[y]);
+    TEST_ASSERT_EQUAL_HEX16(palette.grainRest[(cell & kCellTypeMask) - kCellGrainFirst], column[y]);
   }
 
   // Both pixel columns of a cell are the same; an empty stretch with a peg.
@@ -626,8 +611,9 @@ void test_raster_column() {
   rasterColumn(bench.sim, palette, pegPx + 1, 0, kScreenHeightPx, twin);
   TEST_ASSERT_EQUAL_MEMORY(column, twin, sizeof(column));
   TEST_ASSERT_TRUE(SandSim::pegAt(160, kPegFirstRow));
-  TEST_ASSERT_EQUAL_HEX16(palette.solid, column[kPegFirstRow * kCellPx]);
-  TEST_ASSERT_EQUAL_HEX16(palette.solid, column[kPegFirstRow * kCellPx + 1]);
+  TEST_ASSERT_EQUAL_HEX16(palette.peg, column[kPegFirstRow * kCellPx]);
+  TEST_ASSERT_EQUAL_HEX16(palette.peg, column[kPegFirstRow * kCellPx + 1]);
+  TEST_ASSERT_EQUAL_HEX16(palette.wall, column[0]);
   TEST_ASSERT_EQUAL_HEX16(palette.background, column[kPegFirstRow * kCellPx + 2]);
 
   // A partial band (the ColumnFn contract allows any yStart / count).
@@ -645,32 +631,258 @@ void test_raster_column() {
   TEST_ASSERT_EQUAL_HEX16(palette.background, column[40 * kCellPx]);
   bench.sim.clearDam();
 
-  // A grain that struck something is drawn in the flash colour until cleared.
-  int flashedX = -1;
-  int flashedY = -1;
-  for (int step = 0; step < 400 && flashedX < 0; ++step) {
-    bench.sim.step(0.5f);
-    for (int i = 0; i < kGrainCount && bench.sim.impactCount() > 0; ++i) {
-      if ((bench.sim.grain(i).flags & kGrainFlash) != 0) {
-        flashedX = bench.sim.grain(i).x;
-        flashedY = bench.sim.grain(i).y;
-        break;
-      }
-    }
+  // A struck peg glows in three tiers as it fades, and at the top two tiers
+  // lights its four empty neighbours one tier dimmer: a 6 x 6 px plus.
+  bench.sim.glowNearest(160, kPegFirstRow);
+  TEST_ASSERT_EQUAL_UINT8(255, bench.sim.pegGlow(160, kPegFirstRow));
+  const auto pixel = [&](int cellX, int cellY) {
+    uint16_t one[1];
+    rasterColumn(bench.sim, palette, cellX * kCellPx, cellY * kCellPx, 1, one);
+    return one[0];
+  };
+  const int expectBloom[3] = {1, 2, -1};
+  const uint8_t fade[3] = {86, 85, 84};  // 255 -> 169 -> 84 -> 0: one step per tier
+  for (int tier = 0; tier < kGlowTiers; ++tier) {
+    TEST_ASSERT_EQUAL_HEX16(palette.pegGlow[tier], pixel(160, kPegFirstRow));
+    const uint16_t bloom = expectBloom[tier] < 0 ? palette.background : palette.pegGlow[expectBloom[tier]];
+    TEST_ASSERT_EQUAL_HEX16(bloom, pixel(159, kPegFirstRow));
+    TEST_ASSERT_EQUAL_HEX16(bloom, pixel(161, kPegFirstRow));
+    TEST_ASSERT_EQUAL_HEX16(bloom, pixel(160, kPegFirstRow - 1));
+    TEST_ASSERT_EQUAL_HEX16(bloom, pixel(160, kPegFirstRow + 1));
+    TEST_ASSERT_EQUAL_HEX16(palette.background, pixel(161, kPegFirstRow + 1));  // a plus, not a square
+    bench.sim.decayGlow(fade[tier]);
   }
-  TEST_ASSERT_TRUE_MESSAGE(flashedX >= 0, "no impact in 400 steps of pouring");
-  rasterColumn(bench.sim, palette, flashedX * kCellPx, 0, kScreenHeightPx, column);
-  TEST_ASSERT_EQUAL_HEX16(palette.flash, column[flashedY * kCellPx]);
-  bench.sim.clearFlashes();
-  rasterColumn(bench.sim, palette, flashedX * kCellPx, 0, kScreenHeightPx, column);
-  TEST_ASSERT_NOT_EQUAL(palette.flash, column[flashedY * kCellPx]);
+  TEST_ASSERT_FALSE(bench.sim.glowing());
+  TEST_ASSERT_EQUAL_HEX16(palette.peg, pixel(160, kPegFirstRow));
+  TEST_ASSERT_EQUAL_HEX16(palette.background, pixel(159, kPegFirstRow));
+
+  // Moving grains are full ink, resting ones a shade.
+  bench.run(0.5f, 40);
+  int movingSeen = 0;
+  for (int i = 0; i < kGrainCount; ++i) {
+    const Grain &grain = bench.sim.grain(i);
+    const uint8_t cell = bench.sim.cell(grain.x, grain.y);
+    const uint16_t expect = (cell & kCellMovingBit) != 0 ? palette.grainMoving
+                                                          : palette.grainRest[(cell & kCellTypeMask) - kCellGrainFirst];
+    movingSeen += (cell & kCellMovingBit) != 0 ? 1 : 0;
+    TEST_ASSERT_EQUAL_HEX16(expect, pixel(grain.x, grain.y));
+  }
+  TEST_ASSERT_GREATER_THAN_INT(100, movingSeen);
+  bench.sim.decayGlow(255);
 
   // Out of range input is background, never a wild read.
   rasterColumn(bench.sim, palette, kScreenWidthPx, 0, 4, column);
   TEST_ASSERT_EQUAL_HEX16(palette.background, column[0]);
   rasterColumn(bench.sim, palette, 0, kScreenHeightPx - 1, 3, column);
-  TEST_ASSERT_EQUAL_HEX16(palette.solid, column[0]);
+  TEST_ASSERT_EQUAL_HEX16(palette.wall, column[0]);
   TEST_ASSERT_EQUAL_HEX16(palette.background, column[1]);
+}
+
+void test_glow_slots_are_unique() {
+  std::vector<int> owner(kPegSlots, -1);
+  int pegs = 0;
+  for (int x = 0; x < kCols; ++x) {
+    for (int y = 0; y < kRows; ++y) {
+      if (!SandSim::pegAt(x, y)) {
+        continue;
+      }
+      ++pegs;
+      const int slot = SandSim::glowSlot(x, y);
+      TEST_ASSERT_TRUE(slot >= 0 && slot < kPegSlots);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(-1, owner[slot], "two pegs share a glow slot");
+      owner[slot] = x * kRows + y;
+    }
+  }
+  TEST_ASSERT_GREATER_THAN_INT(400, pegs);
+}
+
+void test_peg_impacts_light_their_peg() {
+  // Clear all glow, step, and compare: with no impact over the cap, every Peg
+  // impact lit the peg in front of it and nothing else is lit; a step with
+  // only Pile impacts lights nothing.
+  Bench bench;
+  int checkedSteps = 0;
+  int pileOnlySteps = 0;
+  for (int step = 0; step < 1500; ++step) {
+    bench.sim.decayGlow(255);
+    TEST_ASSERT_FALSE(bench.sim.glowing());
+    bench.sim.step(0.5f);
+    if (bench.sim.impactOverflow() != 0) {
+      continue;
+    }
+    std::vector<uint8_t> struckColumn(kCols, 0);
+    int pegImpacts = 0;
+    for (int i = 0; i < bench.sim.impactCount(); ++i) {
+      const Impact &impact = bench.sim.impacts()[i];
+      if (impact.kind == ImpactKind::Peg) {
+        ++pegImpacts;
+        struckColumn[impact.xCell + 1] = 1;  // pouring toward +x
+      }
+    }
+    int lit = 0;
+    for (int x = 0; x < kCols; ++x) {
+      int litHere = 0;
+      for (int y = 0; y < kRows; ++y) {
+        if (bench.sim.pegGlow(x, y) != 0) {
+          TEST_ASSERT_EQUAL_UINT8(255, bench.sim.pegGlow(x, y));
+          ++litHere;
+        }
+      }
+      TEST_ASSERT_TRUE_MESSAGE(litHere == 0 || struckColumn[x] != 0, "a peg lit without a Peg impact");
+      TEST_ASSERT_TRUE_MESSAGE(struckColumn[x] == 0 || litHere > 0, "a Peg impact left its peg dark");
+      lit += litHere;
+    }
+    TEST_ASSERT_LESS_OR_EQUAL_INT(pegImpacts, lit);
+    if (pegImpacts == 0 && bench.sim.impactCount() > 0) {
+      ++pileOnlySteps;
+      TEST_ASSERT_EQUAL_INT_MESSAGE(0, lit, "a Pile impact lit a peg");
+    }
+    ++checkedSteps;
+  }
+  TEST_ASSERT_GREATER_THAN_INT(500, checkedSteps);
+  TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, pileOnlySteps, "no step with only Pile impacts to check");
+
+  // A lit peg fades back to 0 and reports when it is done.
+  Bench tap;
+  tap.sim.glowNearest(101, 41);  // nearest peg: (104, 42)
+  TEST_ASSERT_EQUAL_UINT8(255, tap.sim.pegGlow(104, 42));
+  TEST_ASSERT_EQUAL_UINT8(0, tap.sim.pegGlow(96, 39));
+  TEST_ASSERT_EQUAL_UINT8(0, tap.sim.pegGlow(101, 41));  // not a peg
+  TEST_ASSERT_TRUE(tap.sim.decayGlow(85));
+  TEST_ASSERT_EQUAL_UINT8(170, tap.sim.pegGlow(104, 42));
+  TEST_ASSERT_TRUE(tap.sim.decayGlow(85));
+  TEST_ASSERT_FALSE(tap.sim.decayGlow(100));
+  TEST_ASSERT_EQUAL_UINT8(0, tap.sim.pegGlow(104, 42));
+  TEST_ASSERT_FALSE(tap.sim.glowing());
+  // reset() clears the glow.
+  tap.sim.glowNearest(0, 0);
+  TEST_ASSERT_TRUE(tap.sim.glowing());
+  tap.sim.reset(kSeed);
+  TEST_ASSERT_FALSE(tap.sim.glowing());
+}
+
+void test_layout_without_neck_is_unchanged() {
+  // neck = false (the default) is the layout every earlier build packed: the
+  // same checksum as before the timer existed, pegs in column kNeckCol.
+  Bench plain;
+  Bench explicitOff(kSeed, false);
+  TEST_ASSERT_FALSE(plain.sim.neckActive());
+  TEST_ASSERT_EQUAL_UINT32(0x5E22325Eu, plain.sim.checksum());
+  TEST_ASSERT_EQUAL_UINT32(plain.sim.checksum(), explicitOff.sim.checksum());
+  for (int y = 1; y < kRows - 1; ++y) {
+    TEST_ASSERT_EQUAL_UINT8(SandSim::pegAt(kNeckCol, y) ? kCellSolid : kCellEmpty, plain.sim.cell(kNeckCol, y));
+  }
+  TEST_ASSERT_FALSE(plain.sim.meterNeck(1));
+
+  // With the neck: a solid column, and the same packing, all left of it.
+  Bench neck(kSeed, true);
+  TEST_ASSERT_TRUE(neck.sim.neckActive());
+  assertConsistent(neck.sim);
+  TEST_ASSERT_EQUAL_INT(kGrainCount, neck.sim.countBelowX(kNeckCol));
+  TEST_ASSERT_EQUAL_INT(0, neck.sim.countBelowX(0));
+  for (int i = 0; i < kGrainCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT32(plain.positions()[i], neck.positions()[i]);
+  }
+  // The neck is a wall, not pegs: a tap there lights a real peg beside it.
+  neck.sim.glowNearest(kNeckCol, kPegFirstRow);
+  TEST_ASSERT_EQUAL_UINT8(0, neck.sim.pegGlow(kNeckCol, kPegFirstRow));
+  TEST_ASSERT_TRUE(neck.sim.glowing());
+}
+
+void test_neck_conservation_and_exclusion() {
+  // A scripted trace with the neck in: pours both ways, metering both ways,
+  // shakes and a dam. No grain is lost, none ever sits in the neck, and no
+  // grain strikes the neck as if it were a peg.
+  Bench bench(kSeed, true);
+  DamWatch dam;
+  int metered = 0;
+  for (int step = 0; step < 4000; ++step) {
+    const float g = step < 1500 ? 0.8f : (step < 2500 ? -0.6f : 0.7f * std::sin(static_cast<float>(step) * 0.01f));
+    if (step == 300 || step == 2000 || step == 3300) {
+      bench.sim.scatter();
+    }
+    if (step == 1000) {
+      bench.sim.setDam(kNeckCol + 12, kNeckRow);
+      dam.place(bench.sim);
+    } else if (step == 1400) {
+      bench.sim.clearDam();
+    }
+    bench.sim.step(g);
+    const int dir = bench.sim.gravity() >= 0.0f ? 1 : -1;
+    for (int i = 0; i < 2; ++i) {
+      metered += bench.sim.meterNeck(step % 3 == 0 ? -dir : dir) ? 1 : 0;
+    }
+    for (int i = 0; i < bench.sim.impactCount(); ++i) {
+      const Impact &impact = bench.sim.impacts()[i];
+      if (impact.kind == ImpactKind::Peg) {
+        TEST_ASSERT_NOT_EQUAL_MESSAGE(kNeckCol, impact.xCell, "a Peg impact at the neck");
+        TEST_ASSERT_NOT_EQUAL_MESSAGE(kNeckCol, impact.xCell + dir, "the neck struck as a peg");
+      }
+    }
+    dam.check(bench.sim);
+    if (step % 50 == 0) {
+      assertConsistent(bench.sim);
+    }
+    for (int y = 0; y < kRows; ++y) {
+      TEST_ASSERT_EQUAL_UINT8(kCellSolid, bench.sim.cell(kNeckCol, y));
+    }
+  }
+  assertConsistent(bench.sim);
+  TEST_ASSERT_GREATER_THAN_INT(500, metered);
+}
+
+struct DrainResult {
+  int doneCount = 0;
+  float doneAtS = -1.0f;  // seconds since the run started, at the first done
+};
+
+// The firmware loop on the host: one sim step per 1/kSimHz s, then the timer
+// and whatever it meters.
+DrainResult drain(Bench &bench, SandTimer &timer, float g, uint64_t &stepIndex, int steps) {
+  DrainResult result;
+  const uint64_t first = stepIndex;
+  for (int i = 0; i < steps; ++i, ++stepIndex) {
+    bench.sim.step(g);
+    const uint32_t nowMs = static_cast<uint32_t>(stepIndex * 1000u / kSimHz);
+    const SandTimer::Step step = timer.update(bench.sim.gravity(), bench.sim.countBelowX(kNeckCol), nowMs);
+    for (int m = 0; m < step.meters; ++m) {
+      bench.sim.meterNeck(step.meterDir);
+    }
+    if (step.done) {
+      if (result.doneCount++ == 0) {
+        result.doneAtS = static_cast<float>(stepIndex - first) / kSimHz;
+      }
+    }
+  }
+  return result;
+}
+
+void test_timer_drains_through_the_neck() {
+  // A 60 s timer stood on end at 1 g empties the top side within 63 s, fires
+  // done once, and turned over runs again the other way.
+  Bench bench(kSeed, true);
+  SandTimer timer;
+  timer.configure(60000);
+  uint64_t stepIndex = 0;
+  const int steps = 63 * kSimHz;
+
+  const DrainResult down = drain(bench, timer, 1.0f, stepIndex, steps);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(0, bench.sim.countBelowX(kNeckCol), "sand left above the neck");
+  TEST_ASSERT_EQUAL_INT(1, down.doneCount);
+  TEST_ASSERT_TRUE(timer.state() == TimerState::Done);
+  assertConsistent(bench.sim);
+
+  const DrainResult back = drain(bench, timer, -1.0f, stepIndex, steps);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(kGrainCount, bench.sim.countBelowX(kNeckCol), "turned over, the left side did not refill");
+  TEST_ASSERT_EQUAL_INT(1, back.doneCount);
+  assertConsistent(bench.sim);
+
+  char message[96];
+  std::snprintf(message, sizeof(message), "timer drain seconds: %.1f down, %.1f back (60 s timer)",
+                static_cast<double>(down.doneAtS), static_cast<double>(back.doneAtS));
+  TEST_MESSAGE(message);
+  TEST_ASSERT_TRUE(down.doneAtS > 55.0f && down.doneAtS <= 63.0f);
+  TEST_ASSERT_TRUE(back.doneAtS > 55.0f && back.doneAtS <= 63.0f);
 }
 
 }  // namespace
@@ -694,6 +906,11 @@ void runSandTests() {
   RUN_TEST(test_detached_sim_is_inert);
   RUN_TEST(test_step_clock);
   RUN_TEST(test_raster_column);
+  RUN_TEST(test_glow_slots_are_unique);
+  RUN_TEST(test_peg_impacts_light_their_peg);
+  RUN_TEST(test_layout_without_neck_is_unchanged);
+  RUN_TEST(test_neck_conservation_and_exclusion);
+  RUN_TEST(test_timer_drains_through_the_neck);
 }
 
 }  // namespace rainstick_test
