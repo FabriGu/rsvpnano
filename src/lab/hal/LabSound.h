@@ -24,8 +24,9 @@ bool rest(uint16_t durMs);
 // is full. For fresh feedback over stale notes: clear() first, then cue().
 bool cue(core::Cue c);
 // Plays a cue synchronously without the engine task, at Lab Volume (cut at
-// audio::kBlockingMaxMs). For the reader side, where no mode is open. False,
-// with a Serial message, when the speaker is unavailable or the engine runs.
+// audio::kBlockingMaxMs, which every cue the reader uses fits). For the reader
+// side, where no mode is open. False, with a Serial message, when the speaker
+// is unavailable or the engine runs.
 bool cueBlocking(core::Cue c);
 // Drops everything queued and cuts the current note.
 void clear();

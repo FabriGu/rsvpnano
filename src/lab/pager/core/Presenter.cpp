@@ -297,8 +297,8 @@ MeterResult Presenter::updateMeter(const MeterUpdate &update, uint32_t nowMs, ui
 }
 
 uint16_t Presenter::startAsk(const char *question, const char *optionA, const char *optionB,
-                             uint32_t timeoutS, uint32_t nowMs) {
-  const uint16_t id = ask_.begin(question, optionA, optionB, timeoutS, nowMs);
+                             uint32_t timeoutS, uint32_t nowMs, bool tiltAnswers) {
+  const uint16_t id = ask_.begin(question, optionA, optionB, timeoutS, nowMs, tiltAnswers);
   if (id == 0) {
     return 0;
   }

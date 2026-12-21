@@ -46,7 +46,7 @@ class Presenter {
   MeterResult updateMeter(const MeterUpdate &update, uint32_t nowMs, uint32_t epoch);
   // Returns the question id, or 0 when one is already pending.
   uint16_t startAsk(const char *question, const char *optionA, const char *optionB,
-                    uint32_t timeoutS, uint32_t nowMs);
+                    uint32_t timeoutS, uint32_t nowMs, bool tiltAnswers = true);
 
   // --- Things the person does ----------------------------------------------
   void onTap(int x, uint32_t nowMs);

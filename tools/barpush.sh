@@ -5,7 +5,8 @@
 #   bar say [-p quiet|normal|urgent] [-t TITLE] [-f FROM] TEXT...   (or TEXT on stdin)
 #   bar meter [-l LABEL] [-n NOTE] [-s running|waiting|done|failed] ID [VALUE [MAX]]
 #   bar meter -r ID                              remove a lane
-#   bar ask [-T SECONDS] QUESTION [A [B]]        exit 0 = A, 1 = B, 2 = expired / unreachable
+#   bar ask [-T SECONDS] [-N] QUESTION [A [B]]   exit 0 = A, 1 = B, 2 = expired / unreachable
+#                                                (-N: tap only, a tilt never answers)
 #   bar run [-i ID] [-l LABEL] -- COMMAND...     lane while it runs; exits with COMMAND's status
 #                                                (says "still running" every 4 minutes, however long)
 #   bar hook                                     a Claude Code hook: event JSON on stdin
@@ -35,7 +36,7 @@ QUIET=0  # 1: never post a desktop notification (bar hook)
 HOOK_STAMP=""
 
 usage() {
-  sed -n '2,22s/^# \{0,1\}//p' "$0" >&2
+  sed -n '2,23s/^# \{0,1\}//p' "$0" >&2
 }
 
 # Letters, digits and - . _ ~ as they are, every other byte as %XX: right for
@@ -182,10 +183,11 @@ cmd_meter() {
 }
 
 cmd_ask() {
-  local timeout=120 opt OPTIND=1
-  while getopts "T:" opt; do
+  local timeout=120 tilt=1 opt OPTIND=1
+  while getopts "T:N" opt; do
     case "$opt" in
       T) timeout="$OPTARG" ;;
+      N) tilt=0 ;;
       *) usage; return 64 ;;
     esac
   done
@@ -200,7 +202,8 @@ cmd_ask() {
   local question="$1" a="${2:-YES}" b="${3:-NO}"
 
   if ! call "" "http://$BAR_HOST/ask$(query)" --data-urlencode "q=$question" \
-    --data-urlencode "a=$a" --data-urlencode "b=$b" --data-urlencode "t=$timeout"; then
+    --data-urlencode "a=$a" --data-urlencode "b=$b" --data-urlencode "t=$timeout" \
+    --data-urlencode "tilt=$tilt"; then
     unreachable "ask: $question"
     return 2
   fi
@@ -374,8 +377,10 @@ cmd_hook() {
       fi
       ;;
     PermissionRequest)
+      # Tap only (-N): a bump or a pick-up that dips one end must never allow
+      # a tool call.
       local code=0
-      cmd_ask -T 30 "$id: ${tool:-TOOL}?" ALLOW DENY || code=$?
+      cmd_ask -T 30 -N "$id: ${tool:-TOOL}?" ALLOW DENY || code=$?
       if [ "$DRY_RUN" = 1 ]; then
         return 0
       fi

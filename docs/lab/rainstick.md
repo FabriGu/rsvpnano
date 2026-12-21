@@ -96,7 +96,7 @@ hint):
 | On screen | Meaning |
 |---|---|
 | `TILT TO POUR - SWIPE FOR OPTIONS` (left, dim) | The hint on entry; it goes at the first moved grain or after 3 s. |
-| `NO SPEAKER - WATCH THE SAND` (centred, accent) | The audio stream did not start; the mode runs silent. 2.5 s on the tube, always on the options list. See `[lab-audio]`. |
+| `NO SPEAKER - WATCH THE SAND` (centred, accent) | The audio stream did not start; the mode runs silent. Centred for 2.5 s on entry, then at the footer left whenever the hint, timer prompt or another note is not using it, and always on the options list. See `[lab-audio]`. |
 | `NO MOTION SENSOR - SAND PAUSED` (left, accent) | No new sample for 0.5 s. The sand is held level rather than pouring on a stale reading; the text clears when samples return. |
 | `SOUND NOT SAVED` / `TIMER NOT SAVED` (accent) | The value changed but the pref write failed. |
 

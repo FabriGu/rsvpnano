@@ -20,6 +20,7 @@
 #include "lab/pager/core/ReconnectTimer.h"
 #include "lab/pager/core/SampleWatchdog.h"
 #include "lab/pager/core/StatusJson.h"
+#include "lab/pager/core/UrlCodec.h"
 #include "lab/pager/core/WordPacer.h"
 
 // Host self-check for the Pager's Arduino-free logic (src/lab/pager/core).
@@ -676,6 +677,98 @@ void test_lane_state_parsing() {
 }
 
 // ---------------------------------------------------------------------------
+// UrlCodec (a form body that arrived as "plain")
+// ---------------------------------------------------------------------------
+
+void test_url_decodes_percent_and_plus() {
+  char out[64];
+  const char *in = "hello+world%21%20a%2Bb%3Dc%7e";
+  TEST_ASSERT_TRUE(urlDecode(in, std::strlen(in), out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("hello world! a+b=c~", out);
+  TEST_ASSERT_TRUE(urlDecode("", 0, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("", out);
+  // Only inLen bytes are read, whatever follows.
+  TEST_ASSERT_TRUE(urlDecode("abc%41", 3, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("abc", out);
+}
+
+void test_url_clamps_at_five_hundred_characters() {
+  char in[1001];
+  std::memset(in, 'a', 1000);
+  in[1000] = '\0';
+  Guarded out(kMaxMessageChars + 1);
+  TEST_ASSERT_TRUE(urlDecode(in, 1000, out.data, kMaxMessageChars + 1));
+  TEST_ASSERT_EQUAL_UINT(500, std::strlen(out.data));
+  TEST_ASSERT_TRUE(out.intact());
+
+  // The clamp counts decoded characters, not input bytes.
+  char escaped[3 * 600 + 1];
+  for (int i = 0; i < 600; ++i) {
+    std::memcpy(escaped + i * 3, "%41", 3);
+  }
+  escaped[1800] = '\0';
+  Guarded second(kMaxMessageChars + 1);
+  TEST_ASSERT_TRUE(urlDecode(escaped, 1800, second.data, kMaxMessageChars + 1));
+  TEST_ASSERT_EQUAL_UINT(500, std::strlen(second.data));
+  TEST_ASSERT_TRUE(second.intact());
+
+  // A small buffer wins over the character clamp.
+  Guarded small(8);
+  TEST_ASSERT_TRUE(urlDecode(in, 1000, small.data, 8));
+  TEST_ASSERT_EQUAL_UINT(7, std::strlen(small.data));
+  TEST_ASSERT_TRUE(small.intact());
+}
+
+void test_url_rejects_malformed_escapes_without_overrun() {
+  const char *bad[] = {"%", "abc%", "abc%4", "%zz", "%4g", "a%g1b", "%00", "ok%2", "%%41"};
+  for (const char *in : bad) {
+    Guarded out(32);
+    out.data[0] = 'X';
+    TEST_ASSERT_FALSE_MESSAGE(urlDecode(in, std::strlen(in), out.data, 32), in);
+    TEST_ASSERT_EQUAL_STRING("", out.data);
+    TEST_ASSERT_TRUE(out.intact());
+  }
+  // A '%' as the very last counted byte must not look at what follows it.
+  char out[16];
+  TEST_ASSERT_FALSE(urlDecode("ab%41", 3, out, sizeof(out)));
+  TEST_ASSERT_FALSE(urlDecode("ab%41", 4, out, sizeof(out)));
+  TEST_ASSERT_TRUE(urlDecode("ab%41", 5, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("abA", out);
+  // A malformed escape beyond the clamp is still an error, not a silent pass.
+  char longBad[600];
+  std::memset(longBad, 'a', sizeof(longBad));
+  longBad[597] = '%';
+  longBad[598] = 'z';
+  longBad[599] = '\0';
+  char big[kMaxMessageChars + 1];
+  TEST_ASSERT_FALSE(urlDecode(longBad, 599, big, sizeof(big)));
+  // Degenerate buffers.
+  TEST_ASSERT_FALSE(urlDecode("a", 1, nullptr, 10));
+  TEST_ASSERT_FALSE(urlDecode("a", 1, out, 0));
+}
+
+void test_form_field_lookup() {
+  char out[64];
+  const char *body = "p=urgent&msg=disk+is+92%25+full&t=NAS";
+  TEST_ASSERT_TRUE(formField(body, "msg", out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("disk is 92% full", out);
+  TEST_ASSERT_TRUE(formField(body, "p", out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("urgent", out);
+  TEST_ASSERT_TRUE(formField(body, "t", out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("NAS", out);
+  TEST_ASSERT_FALSE(formField(body, "from", out, sizeof(out)));
+  TEST_ASSERT_FALSE(formField(body, "ms", out, sizeof(out)));   // a prefix is not the key
+  TEST_ASSERT_FALSE(formField("xmsg=1", "msg", out, sizeof(out)));
+  TEST_ASSERT_TRUE(formField("msg=", "msg", out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("", out);
+  TEST_ASSERT_FALSE(formField("msg=%4", "msg", out, sizeof(out)));
+  TEST_ASSERT_TRUE(startsWithField("msg=hi", "msg"));
+  TEST_ASSERT_FALSE(startsWithField("message=hi", "msg"));
+  TEST_ASSERT_FALSE(startsWithField("hello msg=hi", "msg"));
+  TEST_ASSERT_FALSE(startsWithField(nullptr, "msg"));
+}
+
+// ---------------------------------------------------------------------------
 // Text folding
 // ---------------------------------------------------------------------------
 
@@ -1130,6 +1223,27 @@ void test_ask_tilt_answers_after_being_level() {
   }
   TEST_ASSERT_TRUE(answered);
   TEST_ASSERT_EQUAL_STRING("YES", left.answer());
+}
+
+void test_ask_tap_only_ignores_tilt() {
+  AskState ask;
+  ask.begin("RSVPNANO: BASH?", "ALLOW", "DENY", 30, 0, false);
+  TEST_ASSERT_FALSE(ask.tiltAnswers());
+  uint32_t t = 0;
+  for (; t < 300; t += kSampleMs) {
+    TEST_ASSERT_FALSE(ask.feedTilt(0.0f, t));  // level
+  }
+  // A held dip of the left end (ALLOW) answers nothing.
+  for (; t < 5000; t += kSampleMs) {
+    TEST_ASSERT_FALSE(ask.feedTilt(-0.8f, t));
+  }
+  TEST_ASSERT_TRUE(ask.pending());
+  TEST_ASSERT_FALSE(ask.tiltArmed());
+  TEST_ASSERT_TRUE(ask.answer(1));
+  TEST_ASSERT_EQUAL_STRING("DENY", ask.answer());
+  // The next question tilts again by default.
+  ask.begin("Q", "A", "B", 30, t);
+  TEST_ASSERT_TRUE(ask.tiltAnswers());
 }
 
 void test_ask_tilt_requires_prior_level() {
@@ -2719,6 +2833,10 @@ int main(int, char **) {
   RUN_TEST(test_meter_state_lane_with_a_heartbeat_never_stalls);
   RUN_TEST(test_meter_tick_older_than_the_update_removes_nothing);
   RUN_TEST(test_lane_state_parsing);
+  RUN_TEST(test_url_decodes_percent_and_plus);
+  RUN_TEST(test_url_clamps_at_five_hundred_characters);
+  RUN_TEST(test_url_rejects_malformed_escapes_without_overrun);
+  RUN_TEST(test_form_field_lookup);
 
   RUN_TEST(test_fold_ascii_whitespace_and_trim);
   RUN_TEST(test_fold_typography_latin1_and_unknown);
@@ -2741,6 +2859,7 @@ int main(int, char **) {
   RUN_TEST(test_ask_expires);
   RUN_TEST(test_ask_tick_older_than_the_question_does_not_expire_it);
   RUN_TEST(test_ask_tilt_answers_after_being_level);
+  RUN_TEST(test_ask_tap_only_ignores_tilt);
   RUN_TEST(test_ask_tilt_requires_prior_level);
   RUN_TEST(test_ask_tilt_needs_an_unbroken_hold);
 

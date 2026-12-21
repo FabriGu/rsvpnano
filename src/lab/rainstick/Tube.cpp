@@ -222,6 +222,7 @@ void Tube::composeOverlay(DisplayManager &display, uint32_t nowMs, const String 
   status.timerMs = status.timer == TimerState::Idle ? timer_.durationMs() : timer_.remainingMs();
   status.timeUp = session_.doneNote && since(nowMs, session_.doneMs) < kDoneNoteMs;
   status.hint = !session_.hintDone && since(nowMs, session_.enteredMs) < kHintMs;
+  status.noSpeaker = synth_ == nullptr;
   if (overlay_.show(display, tubeFooter(display, status))) {
     session_.dirty = true;
   }

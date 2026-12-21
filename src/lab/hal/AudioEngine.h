@@ -2,6 +2,8 @@
 
 #include <Arduino.h>
 
+#include "lab/core/Cues.h"
+
 // Continuous audio for Lab modes: one render callback, pulled in 240-frame
 // blocks (15 ms at 16 kHz) by a task on core 0.
 namespace lab::audio {
@@ -41,8 +43,9 @@ void heartbeat(uint32_t nowMs);
 // thread, at Lab Volume, with the same limiter as the task, then silences the
 // output. For short cues where no task is running (the reader's Keepsake
 // confirm). False, with a Serial message, while the engine runs or when the
-// speaker is unavailable. Blocks for about durationMs.
-constexpr uint32_t kBlockingMaxMs = 250;
+// speaker is unavailable. Blocks for about durationMs. The cap covers every
+// cue the reader plays (core::kBlockingCueMaxMs), so none is cut mid-note.
+constexpr uint32_t kBlockingMaxMs = core::kBlockingCueMaxMs;
 constexpr uint32_t kBlockingWriteTimeoutMs = 50;
 bool playBlocking(RenderFn fn, void *ctx, uint32_t durationMs);
 

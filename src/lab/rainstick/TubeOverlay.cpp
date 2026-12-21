@@ -138,6 +138,10 @@ TubeOverlay::Content tubeFooter(const DisplayManager &display, const TubeStatus 
   } else if (status.hint) {
     content.left = kHint;
   }
+  if (status.noSpeaker && content.note.isEmpty() && content.left.isEmpty()) {
+    content.left = String(ui::kNoSpeaker) + kWatchTheSand;
+    content.leftColor = display.themeFocus();
+  }
   return content;
 }
 

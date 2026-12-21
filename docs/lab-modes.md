@@ -201,7 +201,7 @@ constant to change if it is off.
    Keepsake confirm in the reader now plays at Lab Volume.
 3. **Lab > Set clock (Wi-Fi)**, after choosing a network in Settings > Wi-Fi.
    It should show the local date and time and `SAVED TO CLOCK CHIP`. Power-cycle and
-   open Motion check: the `CLOCK` line must still be right. `RTC MISSING` (or `CLOCK CHIP MISSING` after setting it):
+   open Motion check: the `CLOCK` line must still be right. `NO RTC` (or `CLOCK CHIP MISSING` after setting it):
    check `WaveshareLcd349::RtcWiring::kAddress`. Set **Time zone** first; there
    is no daylight-saving rule.
 4. **Each mode row** opens its mode (no row is a stub any more). In every

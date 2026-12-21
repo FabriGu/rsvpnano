@@ -286,6 +286,11 @@ void idle(DisplayManager &d, const PagerSession &session, const PagerNet &net, u
                  kScaleDisplay);
   }
 
+  if (session.problemNote != nullptr &&
+      elapsedMs(nowMs, session.problemNoteSinceMs) < lab::ui::kProblemNoteMs) {
+    footerNote(d, session.problemNote, true);
+    return;
+  }
   FooterItem items[10];
   const size_t count = idleFooterItems(d, session, net, nowMs, items, 10);
   if (count == 0) {
@@ -663,7 +668,9 @@ void ask(DisplayManager &d, const PagerSession &session, const PagerNet &net, ui
     footerCentered(d, str::kExpired, c.dim);
   } else if (flashSide >= 0) {
     footerNote(d, str::kAnswerSent, false);
-  } else if (session.imuOk && !state.tiltArmed()) {
+  } else if (!session.imuOk || !state.tiltAnswers()) {
+    footerCentered(d, str::kAskTapOnly, c.dim);
+  } else if (!state.tiltArmed()) {
     footerCentered(d, str::kLevelToTilt, c.dim);
   } else {
     footerCentered(d, str::kAskHint, c.dim);

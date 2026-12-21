@@ -10,6 +10,7 @@
 #include "lab/pager/core/AccessKey.h"
 #include "lab/pager/core/PagerText.h"
 #include "lab/pager/core/PagerTuning.h"
+#include "lab/pager/core/UrlCodec.h"
 #include "lab/pager/core/StatusJson.h"
 #include "text/LatinText.h"
 
@@ -35,6 +36,7 @@ PagerNet *gNet = nullptr;
 // call stack, so their working buffers are static rather than on that stack.
 // They stamp everything with gSession->nowMs, the loop's one clock.
 char gText[kMaxMessageChars + 1];
+char gFormValue[kMaxBodyBytes + 1];
 char gReply[kStatusReplyBytes];  // also /answer, /debug and the page
 
 bool storageByte(uint32_t codepoint, uint8_t &byte) {
@@ -112,14 +114,28 @@ void handleSay() {
     return;
   }
   // The text is the raw body when there is one (text/plain), else msg= from
-  // the query string or a form. Options come from the query string or form.
+  // the query string or a form. The pinned WebServer also hands a body over as
+  // "plain" when it has no Content-Type at all, form or not, so a non-text
+  // body that holds msg= is decoded as the form it is (see UrlCodec.h).
   const String plain = gServer->arg("plain");
-  const String source = plain.length() > 0 ? plain : gServer->arg("msg");
-  if (fold(source.c_str(), gText, sizeof(gText), kMaxMessageChars) == 0) {
+  String contentType = gServer->header("Content-Type");
+  contentType.toLowerCase();
+  const bool plainIsForm = plain.length() > 0 && !contentType.startsWith("text/") &&
+                           formField(plain.c_str(), "msg", gFormValue, sizeof(gFormValue), kMaxBodyBytes);
+  const String msgArg = gServer->arg("msg");
+  const char *source = plainIsForm ? gFormValue : (plain.length() > 0 ? plain.c_str() : msgArg.c_str());
+  if (fold(source, gText, sizeof(gText), kMaxMessageChars) == 0) {
     sendText(400, kSayHint);
     return;
   }
-  auto option = [](const char *name, char *out, size_t cap, size_t maxChars) {
+  // Options come from the query string or the form; a form body that arrived
+  // as "plain" keeps them next to its msg.
+  auto option = [&](const char *name, char *out, size_t cap, size_t maxChars) {
+    char raw[96];
+    if (plainIsForm && formField(plain.c_str(), name, raw, sizeof(raw), sizeof(raw) - 1) &&
+        raw[0] != '\0') {
+      return fold(raw, out, cap, maxChars);
+    }
     return fold(gServer->arg(name).c_str(), out, cap, maxChars);
   };
 
@@ -236,8 +252,19 @@ void handleAsk() {
     sendText(400, "t must be a number of seconds");
     return;
   }
+  // tilt=0: only a tap answers (permission questions, where a bump must not).
+  bool tiltAnswers = true;
+  if (gServer->hasArg("tilt")) {
+    const String tilt = gServer->arg("tilt");
+    if (tilt != "0" && tilt != "1") {
+      sendText(400, "tilt must be 0 or 1");
+      return;
+    }
+    tiltAnswers = tilt == "1";
+  }
 
-  const uint16_t id = gSession->presenter.startAsk(question, optionA, optionB, timeoutS, gSession->nowMs);
+  const uint16_t id =
+      gSession->presenter.startAsk(question, optionA, optionB, timeoutS, gSession->nowMs, tiltAnswers);
   if (id == 0) {
     sendText(409, "a question is already waiting for an answer");
     return;
@@ -384,6 +411,8 @@ void registerRoutes(WebServer &server, PagerSession &session, PagerNet &net) {
   gSession = &session;
   gNet = &net;
 
+  static const char *kCollectedHeaders[] = {"Content-Type"};
+  server.collectHeaders(kCollectedHeaders, 1);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/say", HTTP_ANY, handleSay);
   server.on("/meter", HTTP_ANY, handleMeter);

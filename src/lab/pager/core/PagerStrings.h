@@ -29,6 +29,8 @@ constexpr char kTapToRead[] = "TAP TO READ";
 // Degraded notes, in the order the footer rotates through them.
 constexpr char kNoteNoSdCard[] = "NO SD CARD - HISTORY NOT SAVED";         // accent
 constexpr char kNoteStorageError[] = "STORAGE ERROR - HISTORY NOT SAVED";  // accent
+constexpr char kNoteHistoryNotCleared[] = "STORAGE ERROR - HISTORY NOT CLEARED";  // accent
+constexpr char kNoteFaceDownNotReset[] = "STORAGE ERROR - FACE-DOWN NOT RESET";  // accent
 constexpr char kNoteNoSpeaker[] = "NO SPEAKER - WATCH THE SCREEN";         // accent
 constexpr char kNoteNoMotion[] = "NO MOTION SENSOR - TAP TO READ";         // accent
 constexpr char kNoteNoNameLookup[] = "NO NAME LOOKUP - USE THE IP";        // accent
@@ -66,6 +68,7 @@ constexpr char kLaneStalledLine[] = "%s STALLED";
 // Ask.
 constexpr char kAskHint[] = "TAP A SIDE OR TILT THAT END DOWN";
 constexpr char kLevelToTilt[] = "LEVEL ME TO TILT";
+constexpr char kAskTapOnly[] = "TAP A SIDE TO ANSWER";  // /ask tilt=0
 constexpr char kAnswerSent[] = "ANSWER SENT";
 constexpr char kExpired[] = "EXPIRED - NO ANSWER SENT";
 
@@ -83,12 +86,13 @@ constexpr char kChargeFirst[] = "CHARGE ME FIRST";
 constexpr const char *kAllStrings[] = {
     kTitle, kMessage, kUrgent, kMeter, kOffline, kDnd, kHostName, kNoWifiRetrying,
     kSwipeForOptions, kNewFormat, kNothingNew, kTapToRead, kNoteNoSdCard, kNoteStorageError,
+    kNoteHistoryNotCleared, kNoteFaceDownNotReset,
     kNoteNoSpeaker, kNoteNoMotion, kNoteNoNameLookup, kNoteKeyRequired, kNoteLearnFlat,
     kNoteClockNotSet, kMoreWordsFormat, kTapToClear, kTapToClose, kWaitingFormat,
     kTapToClearFinished, kLaneDoneFormat, kLaneFailedFormat, kLaneWaiting, kLaneRunning,
     kLanePercentFormat, kLanePercentLeftFormat, kLanePercentStaleFormat, kLaneStateFormat,
     kLaneStateStaleFormat, kLaneDoneLine, kLaneFailedNoteLine, kLaneFailedAfterLine,
-    kLaneStalledLine, kAskHint, kLevelToTilt, kAnswerSent, kExpired, kConnecting,
+    kLaneStalledLine, kAskHint, kLevelToTilt, kAskTapOnly, kAnswerSent, kExpired, kConnecting,
     kWifiFailed, kRadioBusy, kUpdateCheckRunning, kBadKey, kKeyRule, kFixKey, kLowBattery,
     kChargeFirst,
 };

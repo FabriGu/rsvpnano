@@ -22,7 +22,7 @@ const char *askStatusName(AskStatus status) {
 }
 
 uint16_t AskState::begin(const char *question, const char *optionA, const char *optionB,
-                         uint32_t timeoutS, uint32_t nowMs) {
+                         uint32_t timeoutS, uint32_t nowMs, bool tiltAnswers) {
   if (pending()) {
     return 0;
   }
@@ -44,6 +44,7 @@ uint16_t AskState::begin(const char *question, const char *optionA, const char *
   chosen_ = -1;
   startMs_ = nowMs;
   timeoutMs_ = timeoutS * 1000u;
+  tiltAnswers_ = tiltAnswers;
   disarmTilt();
   copyText(question_, sizeof(question_), question);
   copyText(optionA_, sizeof(optionA_), optionA);
@@ -84,7 +85,7 @@ void AskState::disarmTilt() {
 }
 
 bool AskState::feedTilt(float longAxisG, uint32_t nowMs) {
-  if (!pending() || !std::isfinite(longAxisG)) {
+  if (!pending() || !tiltAnswers_ || !std::isfinite(longAxisG)) {
     return false;
   }
   const float magnitude = std::fabs(longAxisG);

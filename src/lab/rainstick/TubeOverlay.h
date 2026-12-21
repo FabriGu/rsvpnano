@@ -71,7 +71,7 @@ class TubeOverlay {
 constexpr char kWatchTheSand[] = " - WATCH THE SAND";
 
 // What the footer slot may say, by priority: a problem note, a lost IMU, the
-// timer, the entry hint.
+// timer, the entry hint; NO SPEAKER fills the left side whenever it is free.
 struct TubeStatus {
   String problem;  // an accent note while not empty
   bool imuStale = false;
@@ -80,6 +80,7 @@ struct TubeStatus {
   bool timeUp = false;   // the TIME UP note is still due
   bool turnOver = false; // stood on end with nothing on top (Idle: the sand end is down)
   bool hint = false;
+  bool noSpeaker = false;  // the whole session: a silent Rainstick always says so
 };
 TubeOverlay::Content tubeFooter(const DisplayManager &display, const TubeStatus &status);
 

@@ -267,7 +267,10 @@ void BarCrawlMode::onOptionsTouch(Host &host, const Input::Event &event,
                                   const core::TouchGesture &released, uint32_t nowMs) {
   const ListMenu::Action action = menu_.onTouch(event, nowMs);
   if (action == ListMenu::Action::Moved) {
+    sound::clear();
+    sound::cue(Cue::Tick);  // a menu move ticks, as in every Lab list
     render(host, true);
+    return;
   }
   if (action != ListMenu::Action::Selected || !tapGuard_.accepts(nowMs)) {
     return;

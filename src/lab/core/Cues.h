@@ -91,4 +91,10 @@ inline uint32_t cueDurationMs(Cue cue) {
   return total;
 }
 
+// The longest cue the reader side plays whole through cueBlocking (it stalls
+// the reader for that long; audio::kBlockingMaxMs). Every cue the reader hook
+// uses (Tick, Confirm, Refused, Error: Error is 560 ms) must fit, or its end is
+// cut without a release and clicks. A host test checks it.
+constexpr uint32_t kBlockingCueMaxMs = 600;
+
 }  // namespace lab::core

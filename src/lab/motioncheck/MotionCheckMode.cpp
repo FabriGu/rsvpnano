@@ -199,7 +199,8 @@ class MotionCheckMode final : public Mode {
     }
 
     // Footer: the clock on the left, the default detector (0.9 g, 3 crossings)
-    // on the right.
+    // on the right. The RTC state is short ("NO RTC") so a long shake field
+    // can never cut it off the end of the clock line.
     char shake[32];
     uint16_t shakeColor = dim;
     if (shakeSeen_) {
@@ -212,11 +213,11 @@ class MotionCheckMode final : public Mode {
     }
     if (clock::valid()) {
       std::snprintf(line, sizeof(line), "CLOCK %s  %s", clock::formatLocal(true).c_str(),
-                    clock::rtcPresent() ? "RTC OK" : "RTC MISSING");
+                    clock::rtcPresent() ? "RTC OK" : "NO RTC");
       ui::footer(display, line, dim, shake);
     } else {
       std::snprintf(line, sizeof(line), "%s - %s", ui::kClockNotSet,
-                    clock::rtcPresent() ? ui::kFixClock : "RTC MISSING");
+                    clock::rtcPresent() ? ui::kFixClock : "NO RTC");
       ui::footer(display, line, focus, shake);
     }
     if (shakeColor != dim) {  // footer() draws its right field dim: recolour a fresh shake

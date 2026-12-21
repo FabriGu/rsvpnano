@@ -78,7 +78,13 @@ bool cueBlocking(core::Cue c) {
     value.wave = notes[i].wave;
     sequencer.push(value);
   }
-  return audio::playBlocking(&core::NoteSequencer::renderThunk, &sequencer, core::cueDurationMs(c));
+  const uint32_t durationMs = core::cueDurationMs(c);
+  if (durationMs > audio::kBlockingMaxMs) {
+    Serial.printf("[lab-sound] blocking cue %u is %lu ms, cut at %lu ms\n", static_cast<unsigned>(c),
+                  static_cast<unsigned long>(durationMs),
+                  static_cast<unsigned long>(audio::kBlockingMaxMs));
+  }
+  return audio::playBlocking(&core::NoteSequencer::renderThunk, &sequencer, durationMs);
 }
 
 void clear() { gSequencer.clear(); }

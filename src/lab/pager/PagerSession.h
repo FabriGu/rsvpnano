@@ -42,6 +42,15 @@ struct PagerSession {
   bool speakerOk = false;
   bool tinySetOk = true;  // core::inTinySet agrees with the display's glyph table
   bool clockWrittenToRtc = false;
+
+  // A problem the options list could not show itself (it closes): the idle
+  // footer shows it in accent for ui::kProblemNoteMs, ahead of the rotation.
+  const char *problemNote = nullptr;
+  uint32_t problemNoteSinceMs = 0;
+  void showProblem(const char *note, uint32_t now) {
+    problemNote = note;
+    problemNoteSinceMs = now;
+  }
 };
 
 }  // namespace lab::pager

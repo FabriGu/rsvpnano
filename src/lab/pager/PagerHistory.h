@@ -9,8 +9,9 @@
 #include "lab/pager/PagerSession.h"
 
 // The options and history list (a vertical swipe opens it): messages newest
-// first, then "Do not disturb", "Auto-start", "Clear all", "Face-down" (learn
-// which side is up again) and "Back". It opens
+// first, then "Do not disturb", "Auto-start", "Clear all", "Face-down: learn
+// again" (only once a side has been learned; before that the idle footer says
+// how) and "Back". It opens
 // on the newest message. Toggles and "Clear all" need a deliberate tap (the
 // ListMenu cannot say how long a tap was, so a tracker watches the same
 // touches); "Clear all" asks once more for kConfirmTimeoutMs.
@@ -38,14 +39,19 @@ class PagerHistory {
  private:
   String dndRow(const PagerSession &session) const;
   String autoStartRow(Host &host) const;
-  String faceDownRow(const PagerSession &session) const;
   void cancelConfirm(Host &host);
+
+  enum class Option : uint8_t { Dnd, AutoStart, ClearAll, FaceDown, Back };
+  static constexpr size_t kMaxOptions = 5;
 
   ListMenu menu_;
   core::TouchTracker tracker_;
   const char *modeId_ = "";
   uint16_t ids_[kHistorySize] = {};
   size_t messageRows_ = 0;
+  Option options_[kMaxOptions] = {};
+  size_t optionCount_ = 0;
+  size_t clearRow_ = 0;
   uint16_t replayId_ = 0;
   bool confirming_ = false;
   uint32_t confirmMs_ = 0;

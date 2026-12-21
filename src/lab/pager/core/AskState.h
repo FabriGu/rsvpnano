@@ -18,8 +18,10 @@ class AskState {
  public:
   // Starts a question. Returns its id, or 0 when one is still pending.
   // timeoutS is clamped to [kAskMinTimeoutS, kAskMaxTimeoutS]; 0 means the default.
+  // tiltAnswers false: only a tap answers (/ask tilt=0, used for permission
+  // questions, where a bump must never pick an option).
   uint16_t begin(const char *question, const char *optionA, const char *optionB, uint32_t timeoutS,
-                 uint32_t nowMs);
+                 uint32_t nowMs, bool tiltAnswers = true);
 
   bool pending() const { return status_ == AskStatus::Pending; }
   AskStatus status() const { return status_; }
@@ -41,7 +43,10 @@ class AskState {
   // kTiltAnswerG for kTiltAnswerHoldMs, but only after the bar has been level
   // since the question appeared, so a question that arrives while the bar is
   // already leaning answers nothing. Returns true on the sample that answers.
+  // Always false for a question begun with tiltAnswers false.
   bool feedTilt(float longAxisG, uint32_t nowMs);
+  // This question can be answered by tilt.
+  bool tiltAnswers() const { return tiltAnswers_; }
   // The bar has been level since the question appeared, so a tilt counts.
   bool tiltArmed() const { return tiltArmed_; }
   // The side a tilt hold is building toward: 0 (A, left end low), 1 (B, right
@@ -63,6 +68,7 @@ class AskState {
   int chosen_ = -1;
   uint32_t startMs_ = 0;
   uint32_t timeoutMs_ = 0;
+  bool tiltAnswers_ = true;
   bool tiltArmed_ = false;
   int tiltSide_ = -1;
   uint32_t tiltSinceMs_ = 0;

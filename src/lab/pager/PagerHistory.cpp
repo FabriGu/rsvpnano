@@ -5,12 +5,15 @@
 #include "lab/hal/WallClock.h"
 #include "lab/pager/PagerLog.h"
 #include "lab/pager/core/Elapsed.h"
+#include "lab/pager/core/PagerStrings.h"
 #include "lab/pager/core/WordPacer.h"
 #include "lab/ui/LabUi.h"
 
 namespace lab::pager {
 
 namespace {
+
+namespace str = lab::pager::strings;
 
 // Drawn by the menu in the reader typeface, so sentence case.
 constexpr char kRowDnd[] = "Do not disturb: ";
@@ -20,7 +23,6 @@ constexpr char kOff[] = "Off";
 constexpr char kRowClearAll[] = "Clear all";
 constexpr char kRowConfirmClear[] = "Tap to clear - swipe to cancel";
 constexpr char kRowRelearn[] = "Face-down: learn again";
-constexpr char kRowNotLearned[] = "Face-down: lay flat, tap";
 constexpr char kRowBack[] = "Back";
 constexpr char kUrgentMark[] = "! ";
 constexpr char kAgeSeparator[] = " - ";
@@ -34,10 +36,6 @@ bool PagerHistory::autoStartOn(Host &host, const char *modeId) {
 
 String PagerHistory::dndRow(const PagerSession &session) const {
   return String(kRowDnd) + (session.presenter.manualDnd() ? kOn : kOff);
-}
-
-String PagerHistory::faceDownRow(const PagerSession &session) const {
-  return session.flip.calibrated() ? kRowRelearn : kRowNotLearned;
 }
 
 String PagerHistory::autoStartRow(Host &host) const {
@@ -67,11 +65,20 @@ void PagerHistory::open(Host &host, PagerSession &session, const char *modeId, u
     items.push_back(row);
     ids_[messageRows_++] = message->id;
   }
-  items.push_back(dndRow(session));
-  items.push_back(autoStartRow(host));
-  items.push_back(kRowClearAll);
-  items.push_back(faceDownRow(session));
-  items.push_back(kRowBack);
+  optionCount_ = 0;
+  auto addOption = [&](Option option, const String &row) {
+    options_[optionCount_++] = option;
+    items.push_back(row);
+  };
+  addOption(Option::Dnd, dndRow(session));
+  addOption(Option::AutoStart, autoStartRow(host));
+  clearRow_ = items.size();
+  addOption(Option::ClearAll, kRowClearAll);
+  if (session.flip.calibrated()) {
+    // Not learned yet is a state, not a command: the idle footer says how.
+    addOption(Option::FaceDown, kRowRelearn);
+  }
+  addOption(Option::Back, kRowBack);
   session.presenter.historyOpened();  // everything listed counts as read
   menu_.setItems(std::move(items), 0);
   tracker_.cancel();
@@ -83,7 +90,7 @@ void PagerHistory::open(Host &host, PagerSession &session, const char *modeId, u
 void PagerHistory::cancelConfirm(Host &host) {
   if (confirming_) {
     confirming_ = false;
-    menu_.setItem(messageRows_ + 2, kRowClearAll);
+    menu_.setItem(clearRow_, kRowClearAll);
     menu_.render(host.display());
   }
 }
@@ -127,45 +134,45 @@ PagerHistory::Result PagerHistory::onTouch(Host &host, PagerSession &session,
     replayId_ = ids_[row];
     return Result::Replay;
   }
-  const size_t option = row - messageRows_;
-  if (option == 4) {
-    return Result::Close;  // Back
+  const size_t index = row - messageRows_;
+  const Option option = index < optionCount_ ? options_[index] : Option::Back;
+  if (option == Option::Back) {
+    return Result::Close;
   }
   if (!core::isDeliberateTap(gesture)) {
     return Result::None;  // a resting thumb changes no setting
   }
   switch (option) {
-    case 0:
+    case Option::Dnd:
       cancelConfirm(host);
       presenter.setManualDnd(!presenter.manualDnd(), nowMs);
       menu_.setItem(row, dndRow(session));
       presenter.feedback(core::Cue::Confirm);
       break;
-    case 1:
+    case Option::AutoStart:
       cancelConfirm(host);
       host.setAutoOpenOnBoot(autoStartOn(host, modeId_) ? nullptr : modeId_);
       menu_.setItem(row, autoStartRow(host));  // re-read: shows what was really saved
       presenter.feedback(core::Cue::Confirm);
       break;
-    case 3:
+    case Option::FaceDown:
       // Forget which way is up (learned wrong, or the board was swapped):
       // the next flat, still stretch after a screen-up tap learns it again.
       cancelConfirm(host);
-      if (session.flip.calibrated()) {
-        if (host.prefs().putChar(kPrefZSign, 0) == 0) {
-          Serial.println("[pager] could not clear pg_zsign; it comes back at the next entry");
-        }
-        session.flip.reset();
-        session.flip.configure(0);
-        presenter.setFaceDown(false, nowMs);
-        Serial.println("[pager] z sign forgotten; learning again");
-        presenter.feedback(core::Cue::Confirm);
-      } else {
-        presenter.feedback(core::Cue::Tick);
+      if (host.prefs().putChar(kPrefZSign, 0) == 0) {
+        // The old sign would come back at the next entry: keep it now too.
+        Serial.println("[pager] could not clear pg_zsign; face-down not reset");
+        session.showProblem(str::kNoteFaceDownNotReset, nowMs);
+        presenter.feedback(core::Cue::Error);
+        return Result::Close;  // the note shows on the idle footer
       }
-      menu_.setItem(row, faceDownRow(session));
-      break;
-    case 2:
+      session.flip.reset();
+      session.flip.configure(0);
+      presenter.setFaceDown(false, nowMs);
+      Serial.println("[pager] z sign forgotten; learning again");
+      presenter.feedback(core::Cue::Confirm);
+      return Result::Close;  // the idle footer now says how to learn it
+    case Option::ClearAll:
     default:
       if (!confirming_) {
         confirming_ = true;
@@ -175,10 +182,15 @@ PagerHistory::Result PagerHistory::onTouch(Host &host, PagerSession &session,
         break;
       }
       confirming_ = false;
-      presenter.clearAll();
+      // Files first: when they stay, so do the messages (they would come
+      // back from the log at the next entry anyway).
       if (!log::clear()) {
         Serial.println("[pager] clear all: the log files could not be deleted");
+        session.showProblem(str::kNoteHistoryNotCleared, nowMs);
+        presenter.feedback(core::Cue::Error);
+        return Result::Close;  // the note shows on the idle footer
       }
+      presenter.clearAll();
       presenter.feedback(core::Cue::Confirm);
       return Result::Close;
   }

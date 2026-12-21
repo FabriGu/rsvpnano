@@ -23,9 +23,9 @@ name (`rsvp-bar.local`) and its IP address. The address is always shown because
 | leave a normal card alone for 45 s | it folds into the idle screen's `N NEW` (still unread); urgent cards never fold |
 | pick the bar up | same as a tap on a long unread card; restarts the 45 s |
 | tap the idle screen while it says `N NEW` | the list, on the newest message (a quick, deliberate tap) |
-| swipe up or down | the list: the last 20 messages (tap one to replay), then `Do not disturb`, `Auto-start`, `Clear all`, `Face-down: learn again`, `Back` |
-| tap a toggle / `Clear all` in the list | needs a quick tap; `Clear all` asks `Tap to clear - swipe to cancel` for 6 s |
-| tap `Face-down: learn again` | forgets `pg_zsign` (learned the wrong way up, or a new board); it is learned again as below |
+| swipe up or down | the list: the last 20 messages (tap one to replay), then `Do not disturb`, `Auto-start`, `Clear all`, `Face-down: learn again` (only once a side is learned), `Back` |
+| tap a toggle / `Clear all` in the list | needs a quick tap; `Clear all` asks `Tap to clear - swipe to cancel` for 6 s. If the log files cannot be deleted nothing is cleared: Error cue, the list closes, and the idle footer shows `STORAGE ERROR - HISTORY NOT CLEARED` |
+| tap `Face-down: learn again` | forgets `pg_zsign` (learned the wrong way up, or a new board) and closes the list; it is learned again as below. If the setting cannot be saved: Error cue and `STORAGE ERROR - FACE-DOWN NOT RESET` |
 | tap the meter screen | clears finished, failed and stale lanes |
 | lay it face-down | do not disturb: backlight off, no sound, touch ignored, messages wait |
 | turn it face-up | a chime if anything waited (a tick if not); urgent cards first, everything else in `N NEW` |
@@ -87,7 +87,7 @@ and dashes become ASCII, unknown characters such as emoji become `?`).
 | --- | --- | --- |
 | `POST /say` | body = the text (send `Content-Type: text/plain`), or `msg=`; `p=quiet\|normal\|urgent`, `t=` title, `from=` tag | `OK`; `400` with a hint when the text is empty |
 | `GET\|POST /meter` | `id` (required, 15 chars), `v`, `max`, `label`, `note`, `state=running\|waiting\|done\|failed`; `v=-1` removes | `OK`; `400` with the reason; `404` removing an unknown id |
-| `POST /ask` | `q` (required), `a` (default YES), `b` (default NO), `t` seconds (default 120, 5..3600) | `{"id":7}`; `409` while another question is pending |
+| `POST /ask` | `q` (required), `a` (default YES), `b` (default NO), `t` seconds (default 120, 5..3600), `tilt=0` (only a tap answers; default `1`) | `{"id":7}`; `409` while another question is pending |
 | `GET /answer` | `id` | `{"state":"pending\|answered\|expired","answer":"YES","side":0}`; `404` for an id that is not the current question |
 | `GET /status` | | JSON: unread, waiting, view, dnd, clock, log, meters, ask |
 | `GET /debug` | | text: accelerometer, flip state, RSSI, heap, uptime, reconnects, IMU rate, clock, speaker, log |
@@ -97,6 +97,8 @@ and dashes become ASCII, unknown characters such as emoji become `?`).
   form-encoded body that has no `=`, so `curl -d hello` arrives empty. Use
   `curl -H 'Content-Type: text/plain' --data-binary 'hello' rsvp-bar.local/say`
   or `curl -d msg=hello rsvp-bar.local/say`.
+  A body with no `Content-Type` at all that holds `msg=` (raw sockets, some
+  HTTP libraries) is decoded as a form, with its `p=` / `t=` / `from=`.
 - **Limits:** bodies over 2048 bytes get `413`; text 500 characters, title 32,
   label 15, note 40, question 60 (wraps onto two lines past about 45), option 12.
 - **Priorities:** `quiet` goes to the history only (it still counts in
@@ -168,7 +170,9 @@ is never greyed, reported `STALLED` or dropped; most tool calls send nothing.
 What was last sent is remembered in `$TMPDIR/bar-hook-<ID>`. (The spec maps
 every other event to nothing; the tool events are the one deliberate
 addition.) `PermissionRequest` asks on the bar (`<ID>: <TOOL>?`, `ALLOW` /
-`DENY`, 30 s): a tap prints the matching `hookSpecificOutput.decision` JSON;
+`DENY`, 30 s, tap only: it sends `tilt=0`, so a bump or a pick-up that dips
+one end can never allow a tool call): a tap prints the matching
+`hookSpecificOutput.decision` JSON;
 no answer prints nothing and the terminal asks as usual. It always exits 0,
 every request is capped at 2 s, and it never posts a desktop notification
 (an unreachable bar would otherwise notify on every permission question).

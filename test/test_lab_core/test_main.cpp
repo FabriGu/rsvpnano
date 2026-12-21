@@ -860,6 +860,10 @@ void test_cue_palette_rules() {
   TEST_ASSERT_TRUE(lab::core::cueDurationMs(Cue::Confirm) <= 120);
   TEST_ASSERT_EQUAL_UINT32(240, lab::core::cueDurationMs(Cue::SuccessShort));
   TEST_ASSERT_EQUAL_UINT32(560, lab::core::cueDurationMs(Cue::Error));
+  // The reader plays these through cueBlocking: each must fit its cap whole.
+  for (Cue cue : {Cue::Tick, Cue::Confirm, Cue::Refused, Cue::Error}) {
+    TEST_ASSERT_TRUE(lab::core::cueDurationMs(cue) <= lab::core::kBlockingCueMaxMs);
+  }
 }
 
 void test_tap_guard() {
