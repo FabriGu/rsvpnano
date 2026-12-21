@@ -761,6 +761,130 @@ void test_peg_impacts_light_their_peg() {
   TEST_ASSERT_FALSE(tap.sim.glowing());
 }
 
+void test_layout_without_neck_is_unchanged() {
+  // neck = false (the default) is the layout every earlier build packed: the
+  // same checksum as before the timer existed, pegs in column kNeckCol.
+  Bench plain;
+  Bench explicitOff(kSeed, false);
+  TEST_ASSERT_FALSE(plain.sim.neckActive());
+  TEST_ASSERT_EQUAL_UINT32(0x5E22325Eu, plain.sim.checksum());
+  TEST_ASSERT_EQUAL_UINT32(plain.sim.checksum(), explicitOff.sim.checksum());
+  for (int y = 1; y < kRows - 1; ++y) {
+    TEST_ASSERT_EQUAL_UINT8(SandSim::pegAt(kNeckCol, y) ? kCellSolid : kCellEmpty, plain.sim.cell(kNeckCol, y));
+  }
+  TEST_ASSERT_FALSE(plain.sim.meterNeck(1));
+
+  // With the neck: a solid column, and the same packing, all left of it.
+  Bench neck(kSeed, true);
+  TEST_ASSERT_TRUE(neck.sim.neckActive());
+  assertConsistent(neck.sim);
+  TEST_ASSERT_EQUAL_INT(kGrainCount, neck.sim.countBelowX(kNeckCol));
+  TEST_ASSERT_EQUAL_INT(0, neck.sim.countBelowX(0));
+  for (int i = 0; i < kGrainCount; ++i) {
+    TEST_ASSERT_EQUAL_UINT32(plain.positions()[i], neck.positions()[i]);
+  }
+  // The neck is a wall, not pegs: a tap there lights a real peg beside it.
+  neck.sim.glowNearest(kNeckCol, kPegFirstRow);
+  TEST_ASSERT_EQUAL_UINT8(0, neck.sim.pegGlow(kNeckCol, kPegFirstRow));
+  TEST_ASSERT_TRUE(neck.sim.glowing());
+}
+
+void test_neck_conservation_and_exclusion() {
+  // A scripted trace with the neck in: pours both ways, metering both ways,
+  // shakes and a dam. No grain is lost, none ever sits in the neck, and no
+  // grain strikes the neck as if it were a peg.
+  Bench bench(kSeed, true);
+  DamWatch dam;
+  int metered = 0;
+  for (int step = 0; step < 4000; ++step) {
+    const float g = step < 1500 ? 0.8f : (step < 2500 ? -0.6f : 0.7f * std::sin(static_cast<float>(step) * 0.01f));
+    if (step == 300 || step == 2000 || step == 3300) {
+      bench.sim.scatter();
+    }
+    if (step == 1000) {
+      bench.sim.setDam(kNeckCol + 12, kNeckRow);
+      dam.place(bench.sim);
+    } else if (step == 1400) {
+      bench.sim.clearDam();
+    }
+    bench.sim.step(g);
+    const int dir = bench.sim.gravity() >= 0.0f ? 1 : -1;
+    for (int i = 0; i < 2; ++i) {
+      metered += bench.sim.meterNeck(step % 3 == 0 ? -dir : dir) ? 1 : 0;
+    }
+    for (int i = 0; i < bench.sim.impactCount(); ++i) {
+      const Impact &impact = bench.sim.impacts()[i];
+      if (impact.kind == ImpactKind::Peg) {
+        TEST_ASSERT_NOT_EQUAL_MESSAGE(kNeckCol, impact.xCell, "a Peg impact at the neck");
+        TEST_ASSERT_NOT_EQUAL_MESSAGE(kNeckCol, impact.xCell + dir, "the neck struck as a peg");
+      }
+    }
+    dam.check(bench.sim);
+    if (step % 50 == 0) {
+      assertConsistent(bench.sim);
+    }
+    for (int y = 0; y < kRows; ++y) {
+      TEST_ASSERT_EQUAL_UINT8(kCellSolid, bench.sim.cell(kNeckCol, y));
+    }
+  }
+  assertConsistent(bench.sim);
+  TEST_ASSERT_GREATER_THAN_INT(500, metered);
+}
+
+struct DrainResult {
+  int doneCount = 0;
+  float doneAtS = -1.0f;  // seconds since the run started, at the first done
+};
+
+// The firmware loop on the host: one sim step per 1/kSimHz s, then the timer
+// and whatever it meters.
+DrainResult drain(Bench &bench, SandTimer &timer, float g, uint64_t &stepIndex, int steps) {
+  DrainResult result;
+  const uint64_t first = stepIndex;
+  for (int i = 0; i < steps; ++i, ++stepIndex) {
+    bench.sim.step(g);
+    const uint32_t nowMs = static_cast<uint32_t>(stepIndex * 1000u / kSimHz);
+    const SandTimer::Step step = timer.update(bench.sim.gravity(), bench.sim.countBelowX(kNeckCol), nowMs);
+    for (int m = 0; m < step.meters; ++m) {
+      bench.sim.meterNeck(step.meterDir);
+    }
+    if (step.done) {
+      if (result.doneCount++ == 0) {
+        result.doneAtS = static_cast<float>(stepIndex - first) / kSimHz;
+      }
+    }
+  }
+  return result;
+}
+
+void test_timer_drains_through_the_neck() {
+  // A 60 s timer stood on end at 1 g empties the top side within 63 s, fires
+  // done once, and turned over runs again the other way.
+  Bench bench(kSeed, true);
+  SandTimer timer;
+  timer.configure(60000);
+  uint64_t stepIndex = 0;
+  const int steps = 63 * kSimHz;
+
+  const DrainResult down = drain(bench, timer, 1.0f, stepIndex, steps);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(0, bench.sim.countBelowX(kNeckCol), "sand left above the neck");
+  TEST_ASSERT_EQUAL_INT(1, down.doneCount);
+  TEST_ASSERT_TRUE(timer.state() == TimerState::Done);
+  assertConsistent(bench.sim);
+
+  const DrainResult back = drain(bench, timer, -1.0f, stepIndex, steps);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(kGrainCount, bench.sim.countBelowX(kNeckCol), "turned over, the left side did not refill");
+  TEST_ASSERT_EQUAL_INT(1, back.doneCount);
+  assertConsistent(bench.sim);
+
+  char message[96];
+  std::snprintf(message, sizeof(message), "timer drain seconds: %.1f down, %.1f back (60 s timer)",
+                static_cast<double>(down.doneAtS), static_cast<double>(back.doneAtS));
+  TEST_MESSAGE(message);
+  TEST_ASSERT_TRUE(down.doneAtS > 55.0f && down.doneAtS <= 63.0f);
+  TEST_ASSERT_TRUE(back.doneAtS > 55.0f && back.doneAtS <= 63.0f);
+}
+
 }  // namespace
 
 void runSandTests() {
@@ -784,6 +908,9 @@ void runSandTests() {
   RUN_TEST(test_raster_column);
   RUN_TEST(test_glow_slots_are_unique);
   RUN_TEST(test_peg_impacts_light_their_peg);
+  RUN_TEST(test_layout_without_neck_is_unchanged);
+  RUN_TEST(test_neck_conservation_and_exclusion);
+  RUN_TEST(test_timer_drains_through_the_neck);
 }
 
 }  // namespace rainstick_test

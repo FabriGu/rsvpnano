@@ -36,6 +36,12 @@ constexpr int kPegSlots = kPegSlotCols * kPegSlotRows;  // 615 bytes
 
 constexpr int kGrainCount = 2400;
 
+// Sand timer neck: a wall across the tube at mid-bar, rows 1..kRows - 2,
+// overriding the pegs there. Grains cross it only through meterNeck(), which
+// lets them through nearest kNeckRow first (the hole of the hourglass).
+constexpr int kNeckCol = 160;
+constexpr int kNeckRow = 43;
+
 // --- Time ------------------------------------------------------------------
 constexpr int kSimHz = 90;
 constexpr int kMaxStepsPerFrame = 6;       // catch-up cap per main-loop pass
@@ -108,8 +114,18 @@ class SandSim {
   void detach();
   bool attached() const { return grid_ != nullptr && grains_ != nullptr; }
 
-  // Walls, pegs, and all grains packed column by column against the x = 0 end.
-  void reset(uint32_t seed);
+  // Walls, pegs, and all grains packed column by column against the x = 0 end
+  // (about 29 columns, all left of the neck). neck adds the timer wall.
+  void reset(uint32_t seed, bool neck = false);
+  bool neckActive() const { return neck_; }
+
+  // Moves one grain through the neck toward +x (dir 1) or -x (dir -1): the
+  // grain in column kNeckCol - dir nearest kNeckRow goes to column
+  // kNeckCol + dir, same row if open, else the nearest open row. It arrives
+  // loose (carried). False when there is no grain or no room.
+  bool meterNeck(int dir);
+  // Grains with x below this column.
+  int countBelowX(int x) const;
 
   // One fixed step of 1 / kSimHz s. inputG is gravity toward +x in g, raw: the
   // low-pass is in here.
@@ -189,6 +205,7 @@ class SandSim {
   int mobile_ = 0;
   uint8_t pegGlow_[kPegSlots] = {};
   bool glowing_ = false;
+  bool neck_ = false;
   bool damActive_ = false;
   int damX_ = 0;
   int damY_ = 0;

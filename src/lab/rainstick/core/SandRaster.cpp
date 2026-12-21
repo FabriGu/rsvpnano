@@ -78,8 +78,9 @@ void rasterColumn(const SandSim &sim, const SandPalette &palette, int x, int ySt
       if (type >= kCellGrainFirst && type < kCellGrainFirst + kGrainShades) {
         color = (cell & kCellMovingBit) != 0 ? palette.grainMoving : palette.grainRest[type - kCellGrainFirst];
       } else if (type == kCellSolid) {
-        const uint8_t glow = sim.pegGlow(cellX, cellY);  // 0 for walls
-        color = glow > 0 ? palette.pegGlow[glowTier(glow)] : (SandSim::pegAt(cellX, cellY) ? palette.peg : palette.wall);
+        const bool wall = cellY == 0 || cellY == kRows - 1 || (sim.neckActive() && cellX == kNeckCol);
+        const uint8_t glow = wall ? 0 : sim.pegGlow(cellX, cellY);
+        color = wall ? palette.wall : (glow > 0 ? palette.pegGlow[glowTier(glow)] : palette.peg);
       } else if (cellY >= damFirst && cellY <= damLast) {
         color = palette.dam;
       } else {

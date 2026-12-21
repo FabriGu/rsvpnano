@@ -77,6 +77,14 @@ constexpr float kThunderBandwidthHz = 150.0f;
 constexpr float kThunderAttackMs = 15.0f;
 constexpr float kThunderGain = 0.9f;  // RMS into the soft clip at the top of the burst
 
+// --- Sand timer (core/SandTimer.h) ------------------------------------------
+// Tipped at least this far (about 27 degrees: every grain is loose there) the
+// timer runs; flatter, it pauses.
+constexpr float kTimerTipG = 0.45f;
+constexpr int kTimerMaxMeters = 4;  // grains let through per update, catch-up included
+constexpr int kTimerSettings = 4;   // Off, 5M, 10M, 25M (pref rs_timer 0..3)
+constexpr uint32_t kTimerDurationsMs[kTimerSettings] = {0, 300000, 600000, 1500000};
+
 // --- Mode timings (RainstickMode.cpp) ---------------------------------------
 constexpr uint32_t kFrameIntervalMs = 33;      // at most 30 frames per second
 constexpr uint32_t kKeepAwakeMs = 60000;       // awake this long after touch or a real tilt change
