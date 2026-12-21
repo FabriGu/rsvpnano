@@ -34,7 +34,6 @@ void SandSim::detach() {
   impactOverflow_ = 0;
   moved_ = 0;
   mobile_ = 0;
-  flashCount_ = 0;
   damActive_ = false;
 }
 
@@ -57,7 +56,6 @@ void SandSim::reset(uint32_t seed) {
   impactOverflow_ = 0;
   moved_ = 0;
   mobile_ = 0;
-  flashCount_ = 0;
   damActive_ = false;
   if (!attached()) {
     return;
@@ -94,12 +92,7 @@ void SandSim::reset(uint32_t seed) {
   }
 }
 
-void SandSim::emitImpact(Grain &grain, uint8_t &cell, ImpactKind kind) {
-  if ((grain.flags & kGrainFlash) == 0) {
-    grain.flags |= kGrainFlash;
-    cell |= kCellFlashBit;
-    ++flashCount_;
-  }
+void SandSim::emitImpact(const Grain &grain, ImpactKind kind) {
   if (impactCount_ >= kMaxImpactsPerStep) {
     ++impactOverflow_;
     return;
@@ -214,7 +207,7 @@ void SandSim::step(float inputG) {
       if (type == kCellSolid) {
         // y is never a wall row, so a solid cell straight ahead is a peg.
         if (grain.run >= kMinRunCells) {
-          emitImpact(grain, *cell, ImpactKind::Peg);
+          emitImpact(grain, ImpactKind::Peg);
         }
       } else if (type >= kCellGrainFirst) {
         stoppedHard = (ahead & kCellMovingBit) == 0;
@@ -229,7 +222,7 @@ void SandSim::step(float inputG) {
     if (targetY < 0) {
       if (stoppedHard) {
         if (grain.run >= kPileRunCells) {
-          emitImpact(grain, *cell, ImpactKind::Pile);
+          emitImpact(grain, ImpactKind::Pile);
         }
         grain.flags = static_cast<uint8_t>(grain.flags & ~kGrainCarried);
       }
@@ -239,7 +232,7 @@ void SandSim::step(float inputG) {
     }
 
     uint8_t *target = &grid_[index(nextX, targetY)];
-    *target = static_cast<uint8_t>((*cell & (kCellTypeMask | kCellFlashBit)) | kCellMovingBit);
+    *target = static_cast<uint8_t>((*cell & kCellTypeMask) | kCellMovingBit);
     *cell = kCellEmpty;
     grain.x = static_cast<uint16_t>(nextX);
     grain.y = static_cast<uint8_t>(targetY);
@@ -311,23 +304,6 @@ void SandSim::setDam(int cellX, int cellY) {
 }
 
 void SandSim::clearDam() { damActive_ = false; }
-
-bool SandSim::clearFlashes() {
-  if (!attached() || flashCount_ == 0) {
-    return false;
-  }
-  for (int i = 0; i < kGrainCount; ++i) {
-    Grain &grain = grains_[i];
-    if ((grain.flags & kGrainFlash) == 0) {
-      continue;
-    }
-    grain.flags = static_cast<uint8_t>(grain.flags & ~kGrainFlash);
-    uint8_t &cell = grid_[index(grain.x, grain.y)];
-    cell = static_cast<uint8_t>(cell & ~kCellFlashBit);
-  }
-  flashCount_ = 0;
-  return true;
-}
 
 float SandSim::meanX() const {
   if (!attached()) {

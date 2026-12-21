@@ -89,9 +89,6 @@ void test_conservation_and_exclusion_over_scripted_trace() {
     if (shake || damTouched || step % 7 == 0) {
       assertConsistent(bench.sim);
     }
-    if (step % 3 == 0) {
-      bench.sim.clearFlashes();  // as the renderer does after a frame
-    }
   }
   assertConsistent(bench.sim);
   TEST_ASSERT_GREATER_THAN_UINT32(100, totalImpacts);
@@ -327,7 +324,6 @@ void test_impacts_are_peg_and_pile_hits() {
   uint32_t pegHits = 0;
   uint32_t pileHits = 0;
   uint32_t overflow = 0;
-  int flashedSteps = 0;
   for (int step = 0; step < 1500; ++step) {
     bench.sim.step(0.5f);
     for (int i = 0; i < bench.sim.impactCount(); ++i) {
@@ -342,11 +338,6 @@ void test_impacts_are_peg_and_pile_hits() {
       }
     }
     overflow += bench.sim.impactOverflow();
-    if (bench.sim.impactCount() > 0) {
-      TEST_ASSERT_TRUE(bench.sim.clearFlashes());
-      ++flashedSteps;
-    }
-    TEST_ASSERT_FALSE(bench.sim.clearFlashes());
   }
   char message[96];
   std::snprintf(message, sizeof(message), "one pour: %u peg hits, %u landings, %u over the cap",
@@ -354,11 +345,6 @@ void test_impacts_are_peg_and_pile_hits() {
   TEST_MESSAGE(message);
   TEST_ASSERT_GREATER_THAN_UINT32(500, pegHits);
   TEST_ASSERT_GREATER_THAN_UINT32(50, pileHits);
-  TEST_ASSERT_GREATER_THAN_INT(100, flashedSteps);
-  // After clearFlashes no cell carries the flash bit.
-  for (size_t i = 0; i < SandSim::kGridBytes; ++i) {
-    TEST_ASSERT_EQUAL_UINT8(0, bench.grid[i] & kCellFlashBit);
-  }
 }
 
 void test_peg_hits_spread_along_the_bar() {
@@ -550,7 +536,6 @@ void test_detached_sim_is_inert() {
   sim.reset(1);
   sim.step(0.5f);
   TEST_ASSERT_EQUAL_INT(0, sim.scatter());
-  TEST_ASSERT_FALSE(sim.clearFlashes());
   TEST_ASSERT_EQUAL_INT(0, sim.movedLastStep());
   TEST_ASSERT_EQUAL_UINT32(0, sim.checksum());
 
@@ -644,26 +629,6 @@ void test_raster_column() {
   rasterColumn(bench.sim, palette, (164 + kDamRadiusCells + 1) * kCellPx, 0, kScreenHeightPx, column);
   TEST_ASSERT_EQUAL_HEX16(palette.background, column[40 * kCellPx]);
   bench.sim.clearDam();
-
-  // A grain that struck something is drawn in the flash colour until cleared.
-  int flashedX = -1;
-  int flashedY = -1;
-  for (int step = 0; step < 400 && flashedX < 0; ++step) {
-    bench.sim.step(0.5f);
-    for (int i = 0; i < kGrainCount && bench.sim.impactCount() > 0; ++i) {
-      if ((bench.sim.grain(i).flags & kGrainFlash) != 0) {
-        flashedX = bench.sim.grain(i).x;
-        flashedY = bench.sim.grain(i).y;
-        break;
-      }
-    }
-  }
-  TEST_ASSERT_TRUE_MESSAGE(flashedX >= 0, "no impact in 400 steps of pouring");
-  rasterColumn(bench.sim, palette, flashedX * kCellPx, 0, kScreenHeightPx, column);
-  TEST_ASSERT_EQUAL_HEX16(palette.flash, column[flashedY * kCellPx]);
-  bench.sim.clearFlashes();
-  rasterColumn(bench.sim, palette, flashedX * kCellPx, 0, kScreenHeightPx, column);
-  TEST_ASSERT_NOT_EQUAL(palette.flash, column[flashedY * kCellPx]);
 
   // Out of range input is background, never a wild read.
   rasterColumn(bench.sim, palette, kScreenWidthPx, 0, 4, column);

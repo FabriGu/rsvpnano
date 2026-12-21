@@ -12,7 +12,6 @@ struct SandPalette {
   uint16_t background = 0;
   uint16_t solid = 0;                // tube walls and pegs
   uint16_t grain[kGrainShades] = {};
-  uint16_t flash = 0;                // a grain that just struck something
   uint16_t dam = 0;                  // empty cells under the finger dam
 };
 

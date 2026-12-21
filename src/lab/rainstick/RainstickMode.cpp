@@ -32,27 +32,13 @@ using rainstick::Grain;
 using rainstick::RainSynth;
 using rainstick::SandSim;
 
-// --- Calibration (see docs/lab/rainstick.md) ---------------------------------
-constexpr uint32_t kFrameIntervalMs = 33;       // at most 30 frames per second
+using namespace rainstick;  // the tuning constants (core/RainstickTuning.h)
+
 constexpr uint32_t kOverlayMs = 1500;           // material name / hint on screen
 constexpr uint32_t kErrorOverlayMs = 3000;      // "no sound" notice on entry
-constexpr uint32_t kHintRestMs = 2000;          // rest before "TILT TO POUR" (shown once)
 constexpr uint32_t kTapRestMs = 500;            // a tap counts only after this long without motion
-constexpr uint32_t kDamHoldMs = 300;            // a touch held this long is a dam...
-constexpr int kDamMovePx = 20;                  // ...or one that moved this far
-constexpr uint32_t kKeepAwakeMs = 60000;        // stay awake this long after touch or a real tilt change
-constexpr float kKeepAwakeTiltDeltaG = 0.05f;   // "real": more than any sensor offset drift
-constexpr uint32_t kImuStaleMs = 500;           // no new sample for this long: the IMU stopped answering
 constexpr uint32_t kDiagnosticsMs = 5000;
 constexpr uint32_t kErrorNoticeMs = 2000;       // how long OUT OF MEMORY stays before leaving
-
-// Shake = scatter + thunder.
-constexpr float kShakePeakG = 0.9f;
-constexpr uint8_t kShakeCrossings = 3;
-constexpr uint16_t kShakeMinGapMs = 40;
-constexpr uint16_t kShakeMaxGapMs = 200;
-constexpr uint16_t kShakeWindowMs = 600;
-constexpr uint16_t kShakeRefractoryMs = 1200;
 
 // Overlay: one line of tiny text, drawn once into the canvas and copied over
 // the sand column by column while it is visible.
@@ -75,17 +61,6 @@ constexpr const char *kPrefMaterial = "rs_mat";  // uchar 0..2: index into kMate
 uint32_t since(uint32_t nowMs, uint32_t thenMs) {
   const int32_t elapsed = static_cast<int32_t>(nowMs - thenMs);
   return elapsed > 0 ? static_cast<uint32_t>(elapsed) : 0;
-}
-
-core::ShakeConfig shakeConfig() {
-  core::ShakeConfig config;
-  config.peakG = kShakePeakG;
-  config.crossings = kShakeCrossings;
-  config.minGapMs = kShakeMinGapMs;
-  config.maxGapMs = kShakeMaxGapMs;
-  config.windowMs = kShakeWindowMs;
-  config.refractoryMs = kShakeRefractoryMs;
-  return config;
 }
 
 class RainstickMode final : public Mode {
@@ -136,7 +111,7 @@ class RainstickMode final : public Mode {
     audioOk_ = audio::start(&RainSynth::renderThunk, &synth_);
 
     flip_ = host.prefs().getBool(kPrefAxisFlip, false);
-    shake_.configure(shakeConfig());
+    shake_.configure(kShake);
     shake_.reset();
     tracker_.cancel();
     damOn_ = false;
@@ -147,7 +122,6 @@ class RainstickMode final : public Mode {
     hintShown_ = false;
     overlayVisible_ = false;
     dirty_ = true;
-    cachedCellX_ = -1;
     frameWorstMs_ = 0;
     windowSteps_ = 0;
     windowImpacts_ = 0;
@@ -343,9 +317,6 @@ class RainstickMode final : public Mode {
         lastMoveMs_ = nowMs;
         dirty_ = true;
       }
-      if (sim_.impactCount() > 0) {
-        dirty_ = true;  // flashes to draw
-      }
       windowImpacts_ += static_cast<uint32_t>(sim_.impactCount()) + sim_.impactOverflow();
     }
     windowSteps_ += static_cast<uint32_t>(steps);
@@ -419,11 +390,9 @@ class RainstickMode final : public Mode {
     for (int shade = 0; shade < rainstick::kGrainShades; ++shade) {
       palette_.grain[shade] = DisplayManager::toPanel(display.blend(word, kGrainAlpha[shade]));
     }
-    palette_.flash = DisplayManager::toPanel(display.themeFocus());
     palette_.dam = DisplayManager::toPanel(display.blend(display.themeDim(), kDamAlpha));
     overlayPixels_ = overlayVisible_ ? display.canvasPixels() : nullptr;
     overlayStride_ = display.canvasStride();
-    cachedCellX_ = -1;
 
     lastFrameMs_ = nowMs;
     const uint32_t startUs = micros();
@@ -431,9 +400,7 @@ class RainstickMode final : public Mode {
     const uint32_t frameMs = (micros() - startUs + 500u) / 1000u;
     frameWorstMs_ = frameMs > frameWorstMs_ ? frameMs : frameWorstMs_;
 
-    // Flashes last one frame; if there were any, the next frame redraws those
-    // grains in their own colour.
-    dirty_ = sim_.clearFlashes();
+    dirty_ = false;
   }
 
   static void columnThunk(void *ctx, int x, int yStart, int count, uint16_t *panelPixels) {
@@ -443,17 +410,7 @@ class RainstickMode final : public Mode {
   // One screen column straight from the grid: no frame buffer is read except
   // the overlay rows of the canvas.
   void column(int x, int yStart, int count, uint16_t *out) {
-    const int cellX = x / rainstick::kCellPx;
-    const bool cacheable = yStart == 0 && count == rainstick::kScreenHeightPx;
-    if (cacheable && cellX == cachedCellX_) {
-      std::memcpy(out, columnCache_, sizeof(columnCache_));  // the cell's other pixel column
-    } else {
-      rainstick::rasterColumn(sim_, palette_, x, yStart, count, out);
-      if (cacheable) {
-        std::memcpy(columnCache_, out, sizeof(columnCache_));
-        cachedCellX_ = cellX;
-      }
-    }
+    rainstick::rasterColumn(sim_, palette_, x, yStart, count, out);
     if (overlayPixels_ != nullptr && x >= 0 && x < rainstick::kScreenWidthPx) {
       const int first = yStart > kOverlayRowFirst ? yStart : kOverlayRowFirst;
       const int last = yStart + count - 1 < kOverlayRowLast ? yStart + count - 1 : kOverlayRowLast;
@@ -514,8 +471,6 @@ class RainstickMode final : public Mode {
   char overlayText_[40] = {};
   const uint16_t *overlayPixels_ = nullptr;
   int overlayStride_ = 0;
-  int cachedCellX_ = -1;
-  uint16_t columnCache_[rainstick::kScreenHeightPx] = {};
 };
 
 }  // namespace

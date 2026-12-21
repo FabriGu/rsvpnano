@@ -120,7 +120,6 @@ void test_artifacts() {
           TEST_ASSERT_TRUE_MESSAGE(writePpm(base + name, bench.sim, palette), "could not write a PPM frame");
           ++framesWritten;
         }
-        bench.sim.clearFlashes();
         nextFrameMs += 33;
       }
       renderInto(synth, kBlock, level, &wav);

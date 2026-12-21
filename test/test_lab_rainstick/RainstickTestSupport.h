@@ -133,7 +133,6 @@ inline SandPalette testPalette() {
   palette.grain[0] = 0xFFFF;
   palette.grain[1] = 0xD69A;
   palette.grain[2] = 0xAD55;
-  palette.flash = 0xF800;
   palette.dam = 0x2104;
   return palette;
 }

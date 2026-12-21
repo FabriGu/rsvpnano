@@ -47,7 +47,7 @@ void rasterColumn(const SandSim &sim, const SandPalette &palette, int x, int ySt
       const uint8_t cell = column[cellY];
       const uint8_t type = cell & kCellTypeMask;
       if (type >= kCellGrainFirst && type < kCellGrainFirst + kGrainShades) {
-        color = (cell & kCellFlashBit) != 0 ? palette.flash : palette.grain[type - kCellGrainFirst];
+        color = palette.grain[type - kCellGrainFirst];
       } else if (type == kCellSolid) {
         color = palette.solid;
       } else if (cellY >= damFirst && cellY <= damLast) {
