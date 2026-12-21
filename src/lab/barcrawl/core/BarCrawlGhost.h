@@ -65,4 +65,29 @@ class GhostTrack {
   int count_ = 0;
 };
 
+// The best run of this session on one set of corridors (the day's), RAM only.
+class SessionGhost {
+ public:
+  // The track to race on these corridors, or nullptr.
+  const GhostTrack *raceFor(uint32_t seed) const { return valid_ && seed_ == seed ? &best_ : nullptr; }
+
+  // A finished run on these corridors: kept when it is the first on them or
+  // the fastest. Returns the session best on them.
+  uint32_t offer(uint32_t seed, uint32_t runMs, const GhostTrack &track) {
+    if (!valid_ || seed_ != seed || runMs < bestMs_) {
+      best_ = track;
+      bestMs_ = runMs;
+      seed_ = seed;
+      valid_ = true;
+    }
+    return bestMs_;
+  }
+
+ private:
+  GhostTrack best_;
+  bool valid_ = false;
+  uint32_t seed_ = 0;
+  uint32_t bestMs_ = 0;
+};
+
 }  // namespace lab::barcrawl

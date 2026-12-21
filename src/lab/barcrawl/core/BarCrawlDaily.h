@@ -1,27 +1,34 @@
 #pragma once
 
+#include <climits>
 #include <cstdint>
 
-// The daily loop's bookkeeping and the session ghost. Arduino-free; the mode
-// loads and saves DailyState through preferences (bc_day, bc_day_ms,
-// bc_streak, bc_best_ms).
+#include "lab/barcrawl/core/CorridorGen.h"
+
+// The daily loop's bookkeeping. Arduino-free; the mode loads and saves
+// DailyState through preferences (bc_day, bc_day_ms, bc_streak, bc_best_vp).
+//
+// The day's attempt is committed when it STARTS (startDailyRun): quitting or
+// dying out of a bad corridor cannot buy a retry. An abandoned attempt stays
+// DNF (dayMs 0), and the streak counts the day you showed up.
 namespace lab::barcrawl {
 
-constexpr int32_t kNoDay = -1;  // no daily run stored yet
+constexpr int32_t kNoDay = -1;          // no daily run stored yet
+constexpr int32_t kNoBest = INT32_MAX;  // no run against a par yet
 
 struct DailyState {
-  int32_t day = kNoDay;   // local day number of the last scored run
-  uint32_t dayMs = 0;     // its time
-  uint16_t streak = 0;    // consecutive days ending at `day`
-  uint32_t bestMs = 0;    // best scored run ever; 0 = none
+  int32_t day = kNoDay;          // local day number of the last committed attempt
+  uint32_t dayMs = 0;            // its time; 0 = DNF (or still running)
+  uint16_t streak = 0;           // consecutive days ending at `day`
+  int32_t bestVsParMs = kNoBest; // best (run - par) ever; raw times differ by day
 };
 
 struct DailyOutcome {
   bool scored = false;   // this run became the day's result
-  bool newBest = false;  // and beat the all-time best
+  bool newBest = false;  // and beat the best time against par
 };
 
-// Corridor k of a day's run is generate(dailySeed(day) + k, k).
+// Corridor k of a day's run is generate(dailySeed(day) + k, k, twistForDay(day)).
 constexpr uint32_t dailySeed(int32_t day) { return static_cast<uint32_t>(day) * 16u; }
 
 // A practice seed from any entropy (micros()). The top bit keeps it clear of
@@ -56,13 +63,23 @@ inline uint16_t currentStreak(const DailyState &state, int32_t today) {
   return (state.day == today - 1 || scoredTodayOrAhead(state, today)) ? state.streak : 0;
 }
 
-// Call when a run that started as today's daily is completed. Only the first
-// one of a day scores: the streak grows when the previous scored day was
-// yesterday and restarts at 1 otherwise; a second run changes nothing.
-inline DailyOutcome recordDailyRun(DailyState &state, int32_t today, uint32_t runMs) {
-  DailyOutcome outcome;
+// True when today's attempt was committed and never finished.
+inline bool dnfToday(const DailyState &state, int32_t today) {
+  return today != kNoDay && state.day == today && state.dayMs == 0;
+}
+
+// True when today's attempt was committed and finished: dayMs is today's time.
+// False for a stored day ahead of today (its corridors and par differ).
+inline bool scoredToday(const DailyState &state, int32_t today) {
+  return today != kNoDay && state.day == today && state.dayMs != 0;
+}
+
+// Commits today's attempt as the run starts. The streak grows when the last
+// committed day was yesterday and restarts at 1 otherwise. Does nothing when
+// today's attempt is already used (dailyAvailable is false).
+inline void startDailyRun(DailyState &state, int32_t today) {
   if (!dailyAvailable(state, today)) {
-    return outcome;
+    return;
   }
   const bool yesterday = state.day != kNoDay && state.day == today - 1;
   if (!yesterday) {
@@ -71,13 +88,54 @@ inline DailyOutcome recordDailyRun(DailyState &state, int32_t today, uint32_t ru
     ++state.streak;
   }
   state.day = today;
-  state.dayMs = runMs;
+  state.dayMs = 0;
+}
+
+// Scores the committed attempt of `day` (the day the run started, so a run
+// across midnight still counts). Only once: a second finish changes nothing.
+// parMs 0 means no par that day: the time is kept, the best is not touched.
+inline DailyOutcome finishDailyRun(DailyState &state, int32_t day, uint32_t runMs,
+                                   uint32_t parMs) {
+  DailyOutcome outcome;
+  if (day == kNoDay || state.day != day || state.dayMs != 0) {
+    return outcome;
+  }
+  state.dayMs = runMs > 0 ? runMs : 1;
   outcome.scored = true;
-  if (state.bestMs == 0 || runMs < state.bestMs) {
-    state.bestMs = runMs;
-    outcome.newBest = true;
+  if (parMs > 0) {
+    const int32_t vsPar = static_cast<int32_t>(runMs) - static_cast<int32_t>(parMs);
+    if (vsPar < state.bestVsParMs) {
+      state.bestVsParMs = vsPar;
+      outcome.newBest = true;
+    }
   }
   return outcome;
+}
+
+// What the start gate begins. No clock, or the free first run (no run ever
+// completed and no daily ever committed): random practice, no twist. Today's
+// attempt still open: the scored daily on today's seed and twist (the caller
+// commits it with startDailyRun before the first frame). Otherwise practice on
+// today's corridors, against the session ghost.
+struct RunPlan {
+  uint32_t seed = 0;
+  Twist twist = Twist::None;
+  bool scored = false;
+  bool onDailySeed = false;
+};
+
+inline RunPlan planRun(const DailyState &state, uint16_t completedRuns, int32_t today,
+                       uint32_t entropy) {
+  RunPlan plan;
+  if (today == kNoDay || (completedRuns == 0 && state.day == kNoDay)) {
+    plan.seed = practiceSeed(entropy);
+    return plan;
+  }
+  plan.seed = dailySeed(today);
+  plan.twist = twistForDay(today);
+  plan.onDailySeed = true;
+  plan.scored = dailyAvailable(state, today);
+  return plan;
 }
 
 }  // namespace lab::barcrawl

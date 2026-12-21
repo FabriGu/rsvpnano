@@ -4,80 +4,99 @@
 
 #include "display/DisplayManager.h"
 #include "lab/barcrawl/core/BarCrawlGame.h"
+#include "lab/barcrawl/core/BarCrawlGhost.h"
 #include "lab/barcrawl/core/BarCrawlLane.h"
+#include "lab/barcrawl/core/BarCrawlTuning.h"
+#include "lab/ui/LabUi.h"
 
-// Everything Bar Crawl draws with canvas text: title, HUD band, footer band,
-// pause, result and error screens. The lane itself is core/BarCrawlLane.
-// Text stays inside x 60..580, clear of the thumbs.
+// Everything Bar Crawl draws with canvas text, on the Lab grid
+// (docs/lab-style.md): title, run and pause chrome, result, the fatal notice.
+// The lane itself is core/BarCrawlLane. Text stays inside the thumb inset
+// (x 60..580); lane graphics are full-bleed.
 namespace lab::barcrawl {
 
-struct TitleInfo {
-  bool clockValid = false;
-  String date;            // "2026-12-20" local, when the clock is valid
-  uint16_t streak = 0;
-  uint32_t bestMs = 0;    // 0 = none yet
-  bool dailyDone = false; // today's scored run is already in
-  uint32_t dayMs = 0;
-  Sensitivity sensitivity = Sensitivity::Med;
-  bool soundOk = true;
-  const char *note = nullptr;  // one-off message (a failed save, a resting finger), in the focus colour
+// The title's sensor ruler: the live tilt, or a stale-sensor message.
+struct RulerInfo {
+  bool haveTilt = false;
+  float tiltG = 0.0f;
+  float fullG = 0.0f;  // full speed for the current sensitivity
 };
 
-struct RulerInfo {
-  bool haveTilt = false;  // false: the sensor has stopped answering
-  float tiltG = 0.0f;
-  Sensitivity sensitivity = Sensitivity::Med;
-  bool flick = false;     // a quake flick was just recognised
+enum class DailyStatus : uint8_t { NoClock, Open, Done, Dnf };
+
+struct TitleInfo {
+  const char *weekday = "";   // "TUE"
+  const char *twist = "";     // "FAST COLLAPSE"
+  uint32_t parMs = 0;         // 0 = no par
+  DailyStatus status = DailyStatus::NoClock;
+  uint16_t streak = 0;
+  int32_t bestVsParMs = 0;
+  bool haveBest = false;
+  uint32_t dayMs = 0;         // today's scored time (Done)
+  bool firstRunFree = false;
+};
+
+// One footer band. note (centred, kNoteMs or kProblemNoteMs) replaces the
+// left/right text; the hold meter at y 170 is drawn under either.
+struct FooterInfo {
+  const char *left = nullptr;
+  bool leftAccent = false;
+  const char *right = nullptr;  // dim: the result's corridor marks
+  const char *note = nullptr;
+  bool noteProblem = false;
+  bool meter = false;
+  uint16_t holdPermille = 0;
 };
 
 struct HudInfo {
   uint8_t corridor = 0;   // zero-based
   uint8_t corridors = 0;
   uint32_t totalMs = 0;
-  bool penaltyFlash = false;
-  bool daily = false;     // false: practice
+  bool penalty = false;   // "+3" next to the clock
+  bool daily = false;
 };
 
-struct FooterInfo {
-  uint32_t chargeMs = 0;
-  const char *hint = "";
-  bool alert = false;     // hint in the focus colour
+struct PauseInfo {
+  uint32_t totalMs = 0;
+  const char *reason = nullptr;  // header right
+  bool reasonAccent = false;
 };
 
 struct ResultInfo {
-  bool scored = false;         // this run became today's daily result
+  bool daily = false;        // header "DAILY <date>", else "PRACTICE"
+  int32_t day = 0;
   bool newBest = false;
-  bool saveFailed = false;
-  bool clockValid = false;
-  bool haveSessionBest = false;
+  bool scored = false;
   uint32_t runMs = 0;
-  uint32_t bestMs = 0;         // all-time best daily
-  uint32_t sessionBestMs = 0;  // best run on these corridors since boot
+  uint32_t parMs = 0;        // 0 = no par
+  bool haveSessionBest = false;
+  uint32_t sessionBestMs = 0;
   uint16_t streak = 0;
-  uint16_t deaths = 0;
-  String date;
-  const char *note = nullptr;  // one-off message (a resting finger), in the focus colour
 };
 
-// "41.2": seconds with tenths.
-void formatSeconds(char *out, size_t size, uint32_t ms);
+// Theme colours in panel pixel order, for core::Lane. dimmed: every colour but
+// the background at kAlphaMid (the frozen lane behind the pause header).
+LanePalette lanePalette(DisplayManager &display, bool dimmed);
 
-// Theme colours in panel pixel order, for core::Lane.
-LanePalette lanePalette(DisplayManager &display);
-
-// Whole-screen draws; each ends with canvasFlush().
-void drawTitle(DisplayManager &display, const TitleInfo &title, const RulerInfo &ruler);
-// `reason` says why the run paused itself, `note` what is blocking the tap
-// (a resting finger); either may be null.
-void drawPaused(DisplayManager &display, const HudInfo &hud, const char *reason, const char *note);
-void drawResult(DisplayManager &display, const ResultInfo &result);
+// Whole screens; each ends with canvasFlush().
+void drawTitle(DisplayManager &display, const TitleInfo &title, const RulerInfo &ruler,
+               const FooterInfo &footer);
+void drawResult(DisplayManager &display, const ResultInfo &result, const FooterInfo &footer);
 void drawNoMotionSensor(DisplayManager &display);
 
-// The title's live ruler: repaints and flushes only its own band.
-void drawTitleRuler(DisplayManager &display, const RulerInfo &ruler, bool flush);
+// The run and pause chrome around the lane: header, footer and the gaps next
+// to the lane, flushed as two bands. The caller flushes the lane.
+void drawRunChrome(DisplayManager &display, const HudInfo &hud, const FooterInfo &footer);
+void drawPausedChrome(DisplayManager &display, const PauseInfo &pause, const FooterInfo &footer);
 
-// Band draws into the canvas; the caller flushes the band.
-void drawHud(DisplayManager &display, const HudInfo &hud);
+// Builds the lane from the game and flushes it column by column (no frame
+// buffer). ghost: the session track to race, or nullptr.
+void flushLane(DisplayManager &display, Lane &lane, const Game &game, const LanePalette &palette,
+               uint32_t animMs, const GhostTrack *ghost);
+
+// Bands; each flushes only itself.
+void drawTitleRuler(DisplayManager &display, const RulerInfo &ruler);
+void drawRunHeader(DisplayManager &display, const HudInfo &hud);
 void drawFooter(DisplayManager &display, const FooterInfo &footer);
 
 }  // namespace lab::barcrawl

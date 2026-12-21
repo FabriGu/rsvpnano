@@ -6,11 +6,12 @@
 
 namespace lab::barcrawl {
 
-// A scripted player, used only by the host tests to prove every generated
-// corridor can be finished: full tilt toward the exit, stop in front of lava
-// that is not safely off, poke walkers in reach, push boulders. It reads the
-// game state directly, which a person cannot, so it is a solvability check and
-// not a difficulty estimate.
+// A scripted player: full tilt toward the exit, stop in front of lava that is
+// not safely off, poke walkers in reach, push boulders. It is the solvability
+// check (the host tests run it over every generated corridor and twist) AND
+// the daily par (parMs below, shown on the title and scored against). It
+// reads the game state directly, which a person cannot, so par is a target to
+// race, not a difficulty estimate.
 class Bot {
  public:
   static constexpr float kTiltG = 0.6f;         // past full speed at every sensitivity
@@ -55,8 +56,7 @@ class Bot {
         boulderClose = true;
       }
     }
-    const float slowest = kBoulderSpeedFactor < kPushSpeedFactor ? kBoulderSpeedFactor : kPushSpeedFactor;
-    const float speed = kHeroMaxSpeedPxS * (boulderClose ? slowest : 1.0f);
+    const float speed = kHeroMaxSpeedPxS * (boulderClose ? kBoulderSpeedFactor : 1.0f);
     for (int i = 0; i < game.entityCount(); ++i) {
       const Entity &lava = game.entity(i);
       if (!lava.alive || lava.kind != EntityKind::Lava || lava.right() <= hero.x) {
@@ -80,6 +80,43 @@ class Bot {
     }
     inputs.tiltG = tilt;
     return inputs;
+  }
+};
+
+// The bot's time for a whole run on these corridors (Sensitivity::Med), death
+// penalties included. 0 when it has not finished after kParCapMs of play.
+// Deterministic: the same (baseSeed, twist) always gives the same par.
+inline uint32_t parMs(uint32_t baseSeed, Twist twist) {
+  Game game;
+  game.startRun(baseSeed, Sensitivity::Med, twist);
+  const Bot bot;
+  for (uint32_t simMs = 0; game.phase() != Phase::Done; simMs += kSimStepMs) {
+    if (simMs > kParCapMs) {
+      return 0;
+    }
+    game.advance(kSimStepMs, bot.decide(game));
+  }
+  return game.totalMs();
+}
+
+// parMs for one (seed, twist), run on first use and kept: the mode holds one
+// for the day and one for a practice seed.
+struct ParCache {
+  bool valid = false;
+  uint32_t seed = 0;
+  Twist twist = Twist::None;
+  uint32_t ms = 0;
+
+  // computed is set when this call ran the bot (the mode logs how long it took).
+  uint32_t get(uint32_t forSeed, Twist forTwist, bool *computed = nullptr) {
+    const bool fresh = !valid || seed != forSeed || twist != forTwist;
+    if (fresh) {
+      *this = ParCache{true, forSeed, forTwist, parMs(forSeed, forTwist)};
+    }
+    if (computed != nullptr) {
+      *computed = fresh;
+    }
+    return ms;
   }
 };
 

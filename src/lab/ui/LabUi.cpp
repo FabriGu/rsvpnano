@@ -7,7 +7,6 @@ namespace lab::ui {
 
 namespace {
 
-constexpr int kGapPx = 18;          // between a left and a right field on one row
 constexpr int kTinyGlyphH = 7;
 constexpr int kRulerClearHalf = 14;
 constexpr int kRulerCentreHalf = 10;  // 21 px centre tick
@@ -47,40 +46,49 @@ void textCentered(DisplayManager &d, const String &s, int y, uint16_t color, int
   d.canvasTinyText(fitted, (kScreenW - textWidth(d, fitted, scale)) / 2, y, color, scale);
 }
 
-void header(DisplayManager &d, const String &left, const String &right, uint16_t rightColor) {
+void fieldRow(DisplayManager &d, int y, const String &left, uint16_t leftColor,
+              const String &right, uint16_t rightColor, int marginX) {
+  const int rightX = kScreenW - marginX;
+  const String fittedRight = d.canvasFitTinyText(right, kScreenW / 2 - marginX, kScaleBody);
+  const int rightW = textWidth(d, fittedRight, kScaleBody);
+  if (rightW > 0) {
+    d.canvasTinyText(fittedRight, rightX - rightW, y, rightColor, kScaleBody);
+  }
+  text(d, left, marginX, y, leftColor, kScaleBody,
+       rightX - marginX - (rightW > 0 ? rightW + kFieldGapPx : 0));
+}
+
+void header(DisplayManager &d, const String &left, const String &right, uint16_t rightColor,
+            int marginX) {
   d.canvasFillRect(0, 0, kScreenW, kHeaderBottom, d.themeBackground());
   const bool battery = right.isEmpty();
-  const String &shown = battery ? d.batteryLabel() : right;
-  const uint16_t color = battery ? d.themeFooter() : rightColor;
-  const String fittedRight = d.canvasFitTinyText(shown, kScreenW / 2 - kMarginX, kScaleBody);
-  const int rightW = textWidth(d, fittedRight, kScaleBody);
-  textRight(d, fittedRight, kRightX, kHeaderTextY, color);
-  text(d, left, kMarginX, kHeaderTextY, d.themeDim(), kScaleBody,
-       kRightX - kMarginX - (rightW > 0 ? rightW + kGapPx : 0));
+  fieldRow(d, kHeaderTextY, left, d.themeDim(), battery ? d.batteryLabel() : right,
+           battery ? d.themeFooter() : rightColor, marginX);
 }
 
-void header(DisplayManager &d, const String &left) { header(d, left, String(), 0); }
-
-void footer(DisplayManager &d, const String &left, uint16_t leftColor, const String &right) {
-  d.canvasFillRect(0, kFooterTop, kScreenW, kScreenH - kFooterTop, d.themeBackground());
-  const String fittedRight = d.canvasFitTinyText(right, kScreenW / 2 - kMarginX, kScaleBody);
-  const int rightW = textWidth(d, fittedRight, kScaleBody);
-  textRight(d, fittedRight, kRightX, kFooterTextY, d.themeDim());
-  text(d, left, kMarginX, kFooterTextY, leftColor, kScaleBody,
-       kRightX - kMarginX - (rightW > 0 ? rightW + kGapPx : 0));
+void header(DisplayManager &d, const String &left, int marginX) {
+  header(d, left, String(), 0, marginX);
 }
 
-void footerNote(DisplayManager &d, const String &note, bool problem) {
+void footer(DisplayManager &d, const String &left, uint16_t leftColor, const String &right,
+            int marginX) {
   d.canvasFillRect(0, kFooterTop, kScreenW, kScreenH - kFooterTop, d.themeBackground());
-  textCentered(d, note, kFooterTextY, problem ? d.themeFocus() : d.themeWord());
+  fieldRow(d, kFooterTextY, left, leftColor, right, d.themeDim(), marginX);
+}
+
+void footerNote(DisplayManager &d, const String &note, bool problem, int marginX) {
+  d.canvasFillRect(0, kFooterTop, kScreenW, kScreenH - kFooterTop, d.themeBackground());
+  textCentered(d, note, kFooterTextY, problem ? d.themeFocus() : d.themeWord(), kScaleBody,
+               marginX);
 }
 
 void notice(DisplayManager &d, const String &headline, const String &detail, const String &action,
-            bool problem) {
+            bool problem, int marginX) {
   d.canvasClear();
-  textCentered(d, headline, kNoticeHeadY, problem ? d.themeFocus() : d.themeWord(), kScaleHeadline);
-  textCentered(d, detail, kNoticeDetailY, d.themeDim());
-  textCentered(d, action, kNoticeActionY, d.themeDim());
+  textCentered(d, headline, kNoticeHeadY, problem ? d.themeFocus() : d.themeWord(), kScaleHeadline,
+               marginX);
+  textCentered(d, detail, kNoticeDetailY, d.themeDim(), kScaleBody, marginX);
+  textCentered(d, action, kNoticeActionY, d.themeDim(), kScaleBody, marginX);
 }
 
 void outlineRect(DisplayManager &d, int x, int y, int w, int h, int thickness, uint16_t color) {

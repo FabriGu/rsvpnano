@@ -35,7 +35,6 @@ void fillRows(uint16_t *out, int rows, int from, int to, uint16_t color) {
 void Lane::prepare(const Game &game, const LanePalette &palette, uint32_t animMs,
                    bool ghostVisible, float ghostX) {
   palette_ = palette;
-  flash_ = game.quakeFlashMs() > 0;
   flicker_ = ((animMs / kLavaFlickerMs) & 1u) != 0;
   gatePhase_ = ((animMs / kGateBlinkMs) & 1u) != 0 ? kGateDashPx : 0;
   emberShift_ = static_cast<int>((animMs / kEmberShimmerMs) & 1u);
@@ -55,16 +54,22 @@ void Lane::prepare(const Game &game, const LanePalette &palette, uint32_t animMs
     if (entity.kind == EntityKind::Lava) {
       item.state = static_cast<uint8_t>(game.lavaPhase(entity).state);
     } else if (entity.kind == EntityKind::Walker) {
-      item.state = entity.stunMs > 0 ? 1 : 0;
+      item.state = entity.charging ? 1 : 0;
     }
   }
 
   const Phase phase = game.phase();
   heroVisible_ = phase == Phase::Playing || phase == Phase::Clearing;
   heroLeft_ = roundToInt(game.hero().x);
+  heroFacing_ = game.heroFacing();
   ghostVisible_ = ghostVisible && phase == Phase::Playing;
   ghostLeft_ = roundToInt(ghostX);
   wallX_ = phase == Phase::Playing || phase == Phase::Dying ? static_cast<int>(game.collapseX()) : 0;
+  const uint32_t corridorMs = game.corridorMs();
+  const uint32_t tellStart = kCollapseStartMs - kCollapseTellMs;
+  collapseTell_ = phase == Phase::Playing && corridorMs >= tellStart &&
+                  corridorMs < kCollapseStartMs &&
+                  (((corridorMs - tellStart) / kCollapseTellBlinkMs) & 1u) == 0;
 
   pokeVisible_ = phase == Phase::Playing && game.pokeActive();
   pokeCenter_ = roundToInt(game.hero().center());
@@ -97,7 +102,7 @@ void Lane::column(int x, int rows, uint16_t *out) const {
   if (rows <= 0 || out == nullptr) {
     return;
   }
-  const uint16_t background = flash_ ? palette_.flash : palette_.background;
+  const uint16_t background = palette_.background;
   std::fill(out, out + rows, background);
 
   if (wipeX_ >= 0 && x >= wipeX_) {
@@ -145,16 +150,15 @@ void Lane::column(int x, int rows, uint16_t *out) const {
         break;
       }
       case EntityKind::Walker: {
-        int height = rows * kWalkerHeightPct / 100 - (col % kWalkerToothCols) * kWalkerToothStepPx;
-        if (item.state != 0) {
-          height /= 2;  // stunned: squashed
-        }
+        const int height = rows * kWalkerHeightPct / 100 -
+                           (col % kWalkerToothCols) * kWalkerToothStepPx +
+                           (item.state != 0 ? kWalkerChargePx : 0);
         fillRows(out, rows, rows - height, rows, palette_.walker);
         break;
       }
       case EntityKind::Boulder: {
         const int height = rows * kBoulderHeightPct / 100;
-        const int top = (rows - height) / 2;
+        const int top = rows - kFloorPx - height;
         const int fromEdge = std::min(col, width - 1 - col);
         const int inset = fromEdge == 0 ? 4 : (fromEdge == 1 ? 2 : (fromEdge == 2 ? 1 : 0));
         fillRows(out, rows, top + inset, top + height - inset, palette_.boulder);
@@ -174,6 +178,10 @@ void Lane::column(int x, int rows, uint16_t *out) const {
     if (x >= wallX_ - kCollapseEdgePx) {
       std::fill(out, out + rows, palette_.bright);
     }
+  }
+
+  if (collapseTell_ && x < kCollapseTellCols) {
+    std::fill(out, out + rows, palette_.bright);
   }
 
   const int middle = rows / 2;
@@ -200,7 +208,8 @@ void Lane::column(int x, int rows, uint16_t *out) const {
 
   if (heroVisible_ && x >= heroLeft_ && x < heroLeft_ + kHeroW) {
     std::fill(out, out + rows, palette_.hero);
-    if (x - heroLeft_ >= kHeroNotchFromCol) {
+    const int col = x - heroLeft_;
+    if (heroFacing_ >= 0 ? col >= kHeroNotchFromCol : col < kHeroW - kHeroNotchFromCol) {
       fillRows(out, rows, kHeroNotchRow, kHeroNotchRow + kHeroNotchH, background);
     }
   }

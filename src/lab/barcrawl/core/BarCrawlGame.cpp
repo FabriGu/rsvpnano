@@ -46,27 +46,26 @@ void Game::begin(Sensitivity sensitivity) {
   deaths_ = 0;
   corridorDeaths_ = 0;
   lastDeathCause_ = DeathCause::None;
-  quakeChargeMs_ = kQuakeRechargeMs;  // a run starts with one quake ready
-  quakeFlashMs_ = 0;
   killMarkMs_ = 0;
   pendingPoke_ = false;
-  pendingQuake_ = false;
   corridorIndex_ = corridor_.index;
   loadCorridor();
   phase_ = Phase::Playing;
 }
 
-void Game::startRun(uint32_t baseSeed, Sensitivity sensitivity) {
+void Game::startRun(uint32_t baseSeed, Sensitivity sensitivity, Twist twist) {
   generated_ = true;
   baseSeed_ = baseSeed;
-  corridorsInRun_ = kCorridorsPerRun;
-  corridor_ = generate(baseSeed, 0);
+  twist_ = twist;
+  corridorsInRun_ = twist == Twist::LongRun ? kLongRunCorridors : kCorridorsPerRun;
+  corridor_ = generate(baseSeed, 0, twist);
   begin(sensitivity);
 }
 
 void Game::startSingle(const Corridor &corridor, Sensitivity sensitivity) {
   generated_ = false;
   baseSeed_ = corridor.seed;
+  twist_ = Twist::None;
   corridorsInRun_ = 1;
   corridor_ = corridor;
   begin(sensitivity);
@@ -82,7 +81,6 @@ void Game::setPaused(bool paused) {
   if (!paused) {
     accMs_ = 0;
     pendingPoke_ = false;
-    pendingQuake_ = false;
   }
 }
 
@@ -129,19 +127,10 @@ void Game::loadCorridor() {
   }
 
   corridorMs_ = 0;
-  suspectMs_ = 0;
-  frozen_ = false;
   pushing_ = false;
+  heroFacing_ = 1;
   pokeActiveMs_ = 0;
   pokeCooldownMs_ = 0;
-  fillHistory();
-}
-
-void Game::fillHistory() {
-  for (float &entry : history_) {
-    entry = hero_.x;
-  }
-  historyHead_ = 0;
 }
 
 // --- Stepping -------------------------------------------------------------------
@@ -163,7 +152,6 @@ Events Game::advance(uint32_t dtMs, const Inputs &inputs) {
   }
   // Latched: a short frame may not contain a step.
   pendingPoke_ = pendingPoke_ || inputs.poke;
-  pendingQuake_ = pendingQuake_ || inputs.quake;
 
   accMs_ += dtMs;
   while (accMs_ >= kSimStepMs && phase_ != Phase::Done) {
@@ -175,15 +163,12 @@ Events Game::advance(uint32_t dtMs, const Inputs &inputs) {
 
 void Game::step(const Inputs &inputs, Events &events) {
   const bool poke = pendingPoke_;
-  const bool quake = pendingQuake_;
   pendingPoke_ = false;
-  pendingQuake_ = false;
-  countDown(quakeFlashMs_);
   countDown(killMarkMs_);
 
   switch (phase_) {
     case Phase::Playing:
-      stepPlaying(inputs, poke, quake, events);
+      stepPlaying(inputs, poke, events);
       break;
     case Phase::Dying:
       phaseMs_ += kSimStepMs;
@@ -202,7 +187,7 @@ void Game::step(const Inputs &inputs, Events &events) {
           events.add(Events::RunDone);
         } else {
           ++corridorIndex_;
-          corridor_ = generate(baseSeed_ + corridorIndex_, corridorIndex_);
+          corridor_ = generate(baseSeed_ + corridorIndex_, corridorIndex_, twist_);
           corridorDeaths_ = 0;
           loadCorridor();
           phase_ = Phase::Playing;
@@ -215,33 +200,9 @@ void Game::step(const Inputs &inputs, Events &events) {
   }
 }
 
-void Game::stepPlaying(const Inputs &inputs, bool poke, bool quake, Events &events) {
+void Game::stepPlaying(const Inputs &inputs, bool poke, Events &events) {
   playMs_ += kSimStepMs;
   corridorMs_ += kSimStepMs;
-  if (quakeChargeMs_ < kQuakeRechargeMs) {
-    quakeChargeMs_ += kSimStepMs;
-  }
-
-  // While a shake may be starting the tilt reading cannot be trusted: hold the
-  // hero (and the boulders that roll with the same tilt), but only briefly.
-  if (inputs.suspect) {
-    if (suspectMs_ <= kSuspectFreezeMs) {
-      suspectMs_ += kSimStepMs;
-    }
-  } else {
-    suspectMs_ = 0;
-  }
-  frozen_ = inputs.suspect && suspectMs_ <= kSuspectFreezeMs;
-
-  if (quake) {
-    // A confirmed shake: undo whatever it walked the hero into, charged or not.
-    rewindHero(events);
-    if (quakeReady()) {
-      fireQuake(events);
-    } else {
-      events.add(Events::QuakeDenied);
-    }
-  }
 
   if (poke && pokeCooldownMs_ == 0) {
     pokeActiveMs_ = kPokeMs;
@@ -249,7 +210,7 @@ void Game::stepPlaying(const Inputs &inputs, bool poke, bool quake, Events &even
     events.add(Events::Poke);
   }
 
-  moveHeroAndBoulders(frozen_ ? 0.0f : heroSpeedPxS(inputs.tiltG, sensitivity_));
+  moveHeroAndBoulders(heroSpeedPxS(inputs.tiltG, sensitivity_));
   moveWalkers();
   resolveBoulders(events);
   swallowBehindCollapse();
@@ -277,16 +238,13 @@ void Game::stepPlaying(const Inputs &inputs, bool poke, bool quake, Events &even
     phase_ = Phase::Dying;
     phaseMs_ = 0;
     events.add(Events::Death);
-    return;
   }
-
-  history_[historyHead_] = hero_.x;
-  historyHead_ = static_cast<uint8_t>((historyHead_ + 1) % kHistoryEntries);
 }
 
 // The hero and every boulder obey the same tilt. Boulders roll slower, so
-// going right the hero catches the nearest one and leans on it; going left he
-// walks away from it. A boulder never moves the hero and never passes him.
+// going right the hero catches the nearest one and rides its back at the
+// boulder's speed; going left he walks away from it. A boulder never moves the
+// hero and never passes him.
 void Game::moveHeroAndBoulders(float heroSpeed) {
   pushing_ = false;
   const float heroDx = heroSpeed * kStepS;
@@ -294,6 +252,7 @@ void Game::moveHeroAndBoulders(float heroSpeed) {
   if (heroDx == 0.0f) {
     return;
   }
+  heroFacing_ = heroDx > 0.0f ? 1 : -1;
 
   if (heroDx > 0.0f) {
     float heroRight = hero_.right() + heroDx;
@@ -308,8 +267,6 @@ void Game::moveHeroAndBoulders(float heroSpeed) {
       if (nearest) {
         nearest = false;
         if (heroRight > next) {
-          const float pushed = boulder.x + heroDx * kPushSpeedFactor;
-          next = std::max(next, std::min(heroRight, pushed));
           heroRight = next;  // he stays on the boulder's back
           pushing_ = true;
         }
@@ -340,10 +297,6 @@ void Game::moveWalkers() {
   for (int i = 0; i < entityCount_; ++i) {
     Entity &walker = entities_[i];
     if (!walker.alive || walker.kind != EntityKind::Walker) {
-      continue;
-    }
-    if (walker.stunMs > 0) {
-      countDown(walker.stunMs);
       continue;
     }
     const float toHero = heroCenter - walker.center();
@@ -423,63 +376,6 @@ void Game::pokeKill(Events &events) {
       killWalker(walker, events);
     }
   }
-}
-
-void Game::fireQuake(Events &events) {
-  quakeChargeMs_ = 0;
-  quakeFlashMs_ = kQuakeFlashMs;
-  events.add(Events::Quake);
-  const float heroCenter = hero_.center();
-  for (int i = 0; i < entityCount_; ++i) {
-    Entity &walker = entities_[i];
-    if (!walker.alive || walker.kind != EntityKind::Walker) {
-      continue;
-    }
-    if (std::fabs(walker.center() - heroCenter) <= static_cast<float>(kQuakeKillPx)) {
-      killWalker(walker, events);
-    } else {
-      walker.stunMs = kQuakeStunMs;
-    }
-  }
-}
-
-// Puts the hero back where he stood kRewindMs ago, unless that spot has become
-// deadly since. The history is one entry per step and holds still during the
-// suspect freeze, so "freeze + rewind" lands on the pre-shake position.
-void Game::rewindHero(Events &events) {
-  const int stepsBack = std::min<int>(kRewindMs / kSimStepMs, kHistoryEntries - 1);
-  const int index = (historyHead_ + 2 * kHistoryEntries - 1 - stepsBack) % kHistoryEntries;
-  Entity moved = hero_;
-  moved.x = history_[index];
-
-  // He cannot be put inside a boulder that has rolled into the old spot.
-  for (int i = 0; i < entityCount_; ++i) {
-    const Entity &boulder = entities_[i];
-    if (boulder.alive && boulder.kind == EntityKind::Boulder && boulder.right() > hero_.x &&
-        moved.right() > boulder.x) {
-      moved.x = boulder.x - static_cast<float>(moved.w);
-    }
-  }
-  if (moved.x == hero_.x) {
-    return;
-  }
-  const float wallX = collapseX();
-  if (wallX > 0.0f && moved.x < wallX) {
-    return;
-  }
-  for (int i = 0; i < entityCount_; ++i) {
-    const Entity &other = entities_[i];
-    if (!other.alive || !overlaps(moved, other)) {
-      continue;
-    }
-    if (other.kind == EntityKind::Walker ||
-        (other.kind == EntityKind::Lava && lavaPhase(other).state == LavaState::Live)) {
-      return;  // going back would kill him: stay put
-    }
-  }
-  hero_.x = moved.x;
-  fillHistory();
-  events.add(Events::Rewind);
 }
 
 DeathCause Game::heroDeathCause() const {

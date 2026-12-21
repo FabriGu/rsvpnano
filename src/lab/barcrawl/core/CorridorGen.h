@@ -8,6 +8,18 @@ namespace lab::barcrawl {
 
 enum class HazardKind : uint8_t { Boulder, Walker, Lava };
 
+// The day's variation: the same difficulty knobs, multiplied (BarCrawlTuning.h).
+enum class Twist : uint8_t { None, FastCollapse, FastSaws, LongLava, LongRun };
+
+// The weekday of a local day number, 0 = SUN. Day 0 (1970-01-01) was a Thursday.
+constexpr int weekdayOf(int32_t day) { return static_cast<int>(((day + 4) % 7 + 7) % 7); }
+// SUN LongRun, MON None, TUE FastCollapse, WED None, THU FastSaws, FRI None, SAT LongLava.
+Twist twistForDay(int32_t day);
+// "PLAIN", "FAST COLLAPSE", "FAST SAWS", "LONG LAVA", "7 CORRIDORS".
+const char *twistName(Twist twist);
+// "SUN" .. "SAT".
+const char *weekdayName(int32_t day);
+
 struct Hazard {
   HazardKind kind = HazardKind::Boulder;
   int16_t left = 0;      // left edge, px
@@ -37,7 +49,6 @@ enum class LavaState : uint8_t { Off, Warn, Live };
 
 struct LavaPhase {
   LavaState state = LavaState::Off;
-  uint32_t msLeft = 0;       // in this state
   uint32_t msUntilLive = 0;  // 0 while live
 };
 
@@ -48,13 +59,14 @@ LavaPhase lavaPhaseAt(const Corridor &corridor, uint16_t phaseMs, uint32_t corri
 // Widest lava the generator may make for an off phase of offMs.
 int lavaMaxWidthFor(uint16_t offMs);
 
-// Sets the per-index numbers (lava timing, walker and collapse speed).
-void applyDifficulty(Corridor &corridor, uint8_t corridorIndex);
+// Sets the per-index numbers (lava timing, walker and collapse speed), then
+// applies the twist's factor.
+void applyDifficulty(Corridor &corridor, uint8_t corridorIndex, Twist twist = Twist::None);
 
-// Pure and seeded: the same (seed, corridorIndex) always gives the same
+// Pure and seeded: the same (seed, corridorIndex, twist) always gives the same
 // corridor, on the device and on the host. Corridor 0 is always one boulder
 // then one walker (it teaches push-and-crush); corridor k has 2 + k hazards.
-Corridor generate(uint32_t seed, uint8_t corridorIndex);
+Corridor generate(uint32_t seed, uint8_t corridorIndex, Twist twist = Twist::None);
 
 // The generator's own rules, as bits; 0 means the corridor is fair.
 enum RuleViolation : uint8_t {

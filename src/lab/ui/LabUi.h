@@ -60,20 +60,32 @@ void textRight(DisplayManager &d, const String &s, int rightX, int y, uint16_t c
 void textCentered(DisplayManager &d, const String &s, int y, uint16_t color,
                   int scale = kScaleBody, int inset = kMarginX);
 
+// Between a left and a right field on one header or footer row.
+constexpr int kFieldGapPx = 18;
+
+// One header or footer row at y, band not cleared: right ending at
+// kScreenW - marginX (cut to half the screen), left from marginX, cut to stop
+// kFieldGapPx before it. header() and footer() are this plus the clear.
+void fieldRow(DisplayManager &d, int y, const String &left, uint16_t leftColor,
+              const String &right, uint16_t rightColor, int marginX = kMarginX);
+
+// The band helpers take a side margin: kMarginX, or kThumbInsetX for Bar Crawl
+// (text then runs from marginX to kScreenW - marginX).
 // Clears y 0..26. left in dim at (12, 8); right in rightColor ending at 628.
 // right empty (or the one-argument form): the battery label in themeFooter,
 // exactly where renderMenu puts it.
-void header(DisplayManager &d, const String &left, const String &right, uint16_t rightColor);
-void header(DisplayManager &d, const String &left);
+void header(DisplayManager &d, const String &left, const String &right, uint16_t rightColor,
+            int marginX = kMarginX);
+void header(DisplayManager &d, const String &left, int marginX = kMarginX);
 // Clears y 146..172. left in leftColor at (12, 150); right in dim ending at 628.
 void footer(DisplayManager &d, const String &left, uint16_t leftColor,
-            const String &right = String());
+            const String &right = String(), int marginX = kMarginX);
 // Clears the footer band and centres text: accent when problem, else ink.
-void footerNote(DisplayManager &d, const String &text, bool problem);
+void footerNote(DisplayManager &d, const String &text, bool problem, int marginX = kMarginX);
 // canvasClear(), then headline at scale 3 (accent when problem, else ink),
 // detail and action at scale 2 in dim. Empty lines are skipped.
 void notice(DisplayManager &d, const String &headline, const String &detail,
-            const String &action, bool problem);
+            const String &action, bool problem, int marginX = kMarginX);
 
 void outlineRect(DisplayManager &d, int x, int y, int w, int h, int thickness, uint16_t color);
 // A dim outline (none when h <= 2, 1 px when h < 24, else 2 px), the inside
