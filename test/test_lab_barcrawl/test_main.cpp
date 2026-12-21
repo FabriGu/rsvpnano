@@ -1003,6 +1003,7 @@ void test_daily_commits_at_start_and_scores_dnf() {
   startDailyRun(state, day);
   TEST_ASSERT_FALSE(dailyAvailable(state, day));
   TEST_ASSERT_TRUE(dnfToday(state, day));
+  TEST_ASSERT_FALSE(scoredToday(state, day));
   TEST_ASSERT_EQUAL_UINT16(5, state.streak);
   TEST_ASSERT_EQUAL_INT(5, currentStreak(state, day));
   startDailyRun(state, day);  // a second start the same day changes nothing
@@ -1015,6 +1016,7 @@ void test_daily_commits_at_start_and_scores_dnf() {
   TEST_ASSERT_EQUAL_UINT32(23400, state.dayMs);
   TEST_ASSERT_EQUAL_INT32(2100, state.bestVsParMs);
   TEST_ASSERT_FALSE(dnfToday(state, day));
+  TEST_ASSERT_TRUE(scoredToday(state, day));
 
   // A second finish (a later practice, a replay) changes nothing.
   outcome = finishDailyRun(state, day, 10000, 21300);
@@ -1060,6 +1062,12 @@ void test_daily_survives_the_day_number_going_back() {
   // The zone is set: today is `day`. No second attempt, streak intact.
   TEST_ASSERT_FALSE(dailyAvailable(state, day));
   TEST_ASSERT_EQUAL_INT(6, currentStreak(state, day));
+  // But the title must not show the stored time as today's (other corridors,
+  // another par): neither done nor DNF today.
+  TEST_ASSERT_FALSE(scoredToday(state, day));
+  TEST_ASSERT_FALSE(dnfToday(state, day));
+  TEST_ASSERT_TRUE(scoredToday(state, day + 1));
+  TEST_ASSERT_FALSE(scoredToday(state, kNoDay));
   startDailyRun(state, day);
   const DailyOutcome outcome = finishDailyRun(state, day, 30000, 40000);
   TEST_ASSERT_FALSE(outcome.scored);

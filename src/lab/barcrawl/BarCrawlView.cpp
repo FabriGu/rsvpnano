@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include "lab/core/LabFormat.h"
+#include "lab/barcrawl/BarCrawlText.h"
 #include "lab/ui/LabText.h"
 
 namespace lab::barcrawl {
@@ -19,8 +20,6 @@ static_assert(kLaneTop >= kHeaderBottom && kLaneBottom <= kFooterTop, "lane betw
 
 // Text inside the thumb inset.
 constexpr int kTextLeft = kThumbInsetX;
-constexpr int kTextRight = kScreenW - kThumbInsetX;  // 580
-constexpr int kFieldGapPx = 18;   // between a left and a right field on one row
 constexpr int kPenaltyGapPx = 12; // "+3" after the run clock
 
 // Title rows.
@@ -46,13 +45,11 @@ constexpr uint8_t kHeroSerifPct = 100;
 constexpr int kMeterY = 170;
 constexpr int kMeterH = 2;
 
-constexpr char kStaleSensor[] = "NO MOTION DATA - SENSOR STOPPED ANSWERING";
 constexpr char kNoClockStatus[] = "LAB > SET CLOCK FOR THE DAILY";
 constexpr char kNoClockFace[] = "RANDOM PRACTICE";
 constexpr char kFirstRunHint[] = "FIRST RUN IS PRACTICE";
 constexpr char kOptionsHint[] = "SWIPE UP OR DOWN FOR OPTIONS";
 constexpr char kNoImuDetail[] = "BAR CRAWL STEERS BY TILTING THE BAR";
-static_assert(core::tinyTextOk(kStaleSensor), "tiny font");
 static_assert(core::tinyTextOk(kNoClockStatus), "tiny font");
 static_assert(core::tinyTextOk(kNoImuDetail), "tiny font");
 
@@ -63,32 +60,20 @@ void signedSeconds(int32_t ms, char *out, size_t size) {
   core::formatSeconds(static_cast<uint32_t>(std::abs(ms)), out + 1, size - 1);
 }
 
-// A header or footer row inside the thumb inset: left text, right text ending
-// at x 580. The caller clears the band.
-void slotRow(DisplayManager &d, int y, const char *left, uint16_t leftColor, const char *right,
-             uint16_t rightColor) {
-  int rightW = 0;
-  if (right != nullptr && right[0] != '\0') {
-    rightW = d.canvasTinyTextWidth(right, kScaleBody);
-    textRight(d, right, kTextRight, y, rightColor);
-  }
-  if (left != nullptr && left[0] != '\0') {
-    text(d, left, kTextLeft, y, leftColor, kScaleBody,
-         kTextRight - kTextLeft - (rightW > 0 ? rightW + kFieldGapPx : 0));
-  }
-}
+const char *orEmpty(const char *s) { return s != nullptr ? s : ""; }
 
-void clearHeader(DisplayManager &d) {
+// The header band, cleared, with ink on the left (the ui::header left is dim).
+void inkHeader(DisplayManager &d, const char *left, const char *right, uint16_t rightColor) {
   d.canvasFillRect(0, 0, kScreenW, kHeaderBottom, d.themeBackground());
+  fieldRow(d, kHeaderTextY, orEmpty(left), d.themeWord(), orEmpty(right), rightColor, kTextLeft);
 }
 
 void paintFooter(DisplayManager &d, const FooterInfo &footer) {
   if (footer.note != nullptr) {
-    footerNote(d, footer.note, footer.noteProblem);
+    footerNote(d, footer.note, footer.noteProblem, kTextLeft);
   } else {
-    d.canvasFillRect(0, kFooterTop, kScreenW, kScreenH - kFooterTop, d.themeBackground());
-    slotRow(d, kFooterTextY, footer.left, footer.leftAccent ? d.themeFocus() : d.themeDim(),
-            footer.right, d.themeDim());
+    ui::footer(d, orEmpty(footer.left), footer.leftAccent ? d.themeFocus() : d.themeDim(),
+               orEmpty(footer.right), kTextLeft);
   }
   if (footer.meter) {
     meter(d, 0, kMeterY, kScreenW, kMeterH, static_cast<float>(footer.holdPermille) / 1000.0f,
@@ -100,7 +85,7 @@ void paintRuler(DisplayManager &d, const RulerInfo &ruler) {
   d.canvasFillRect(0, kRulerTop, kScreenW, kRulerBottom - kRulerTop, d.themeBackground());
   if (!ruler.haveTilt) {
     // Never a frozen dot: that looks exactly like a bar lying flat.
-    textCentered(d, kStaleSensor, kRulerStaleY, d.themeFocus(), kScaleBody, kTextLeft);
+    textCentered(d, text::kNoteSensorStale, kRulerStaleY, d.themeFocus(), kScaleBody, kTextLeft);
     return;
   }
   // Ticks: the dead zone and full speed for the chosen sensitivity (the centre
@@ -110,11 +95,10 @@ void paintRuler(DisplayManager &d, const RulerInfo &ruler) {
 }
 
 void paintRunHeader(DisplayManager &d, const HudInfo &hud) {
-  clearHeader(d);
   char count[8];
   std::snprintf(count, sizeof(count), "%u/%u", static_cast<unsigned>(hud.corridor) + 1,
                 static_cast<unsigned>(hud.corridors));
-  slotRow(d, kHeaderTextY, count, d.themeWord(), hud.daily ? "DAILY" : "PRACTICE", d.themeDim());
+  inkHeader(d, count, hud.daily ? "DAILY" : "PRACTICE", d.themeDim());
 
   char clock[16];
   seconds(hud.totalMs, clock, sizeof(clock));
@@ -249,13 +233,12 @@ void drawRunChrome(DisplayManager &display, const HudInfo &hud, const FooterInfo
 }
 
 void drawPausedChrome(DisplayManager &display, const PauseInfo &pause, const FooterInfo &footer) {
-  clearHeader(display);
   char clock[16];
   char left[32];
   seconds(pause.totalMs, clock, sizeof(clock));
   std::snprintf(left, sizeof(left), "PAUSED  %s", clock);
-  slotRow(display, kHeaderTextY, left, display.themeWord(), pause.reason,
-          pause.reasonAccent ? display.themeFocus() : display.themeDim());
+  inkHeader(display, left, pause.reason,
+            pause.reasonAccent ? display.themeFocus() : display.themeDim());
   clearLaneGaps(display);
   paintFooter(display, footer);
   flushChrome(display);
@@ -276,10 +259,9 @@ void drawResult(DisplayManager &display, const ResultInfo &result, const FooterI
     std::snprintf(line, sizeof(line), "PRACTICE");
   }
   if (result.newBest) {
-    slotRow(display, kHeaderTextY, line, display.themeDim(), "NEW BEST", display.themeFocus());
+    ui::header(display, line, "NEW BEST", display.themeFocus(), kTextLeft);
   } else {
-    slotRow(display, kHeaderTextY, line, display.themeDim(), display.batteryLabel().c_str(),
-            display.themeFooter());
+    ui::header(display, line, kTextLeft);
   }
 
   // The run time as the one hero number.
@@ -313,7 +295,7 @@ void drawResult(DisplayManager &display, const ResultInfo &result, const FooterI
 }
 
 void drawNoMotionSensor(DisplayManager &display) {
-  notice(display, kNoMotionSensor, kNoImuDetail, kBackToLab, true);
+  notice(display, kNoMotionSensor, kNoImuDetail, kBackToLab, true, kTextLeft);
   display.canvasFlush();
 }
 

@@ -1,6 +1,9 @@
 // What each Bar Crawl screen shows, built from the mode's state. The drawing
 // itself is BarCrawlView; the control side is BarCrawlMode.cpp.
 #include "lab/barcrawl/BarCrawlMode.h"
+
+#include <cmath>
+
 #include "lab/barcrawl/BarCrawlText.h"
 
 namespace lab::barcrawl {
@@ -29,8 +32,10 @@ void BarCrawlMode::render(Host &host, bool full) {
   DisplayManager &display = host.display();
   const uint32_t now = lastNowMs_;
   const FooterInfo footer = footerInfo(now);
-  if (!full && (screen_ == Screen::Title || screen_ == Screen::Result)) {
-    // A frame: the ruler band, and the footer band when it changed.
+  if (!full && (screen_ == Screen::Title || screen_ == Screen::Result ||
+                screen_ == Screen::Paused)) {
+    // A frame: the ruler band, and the footer band when it changed (on Paused,
+    // a note expiring).
     if (screen_ == Screen::Title) {
       drawTitleRuler(display, rulerInfo(now));
     }
@@ -85,8 +90,12 @@ TitleInfo BarCrawlMode::titleInfo() const {
   info.weekday = weekdayName(titleDay_);
   info.twist = twistName(twistForDay(titleDay_));
   info.parMs = dayPar_;
-  info.status = !titleDone() ? DailyStatus::Open
-                             : (daily_.dayMs == 0 ? DailyStatus::Dnf : DailyStatus::Done);
+  // Done and DNF only for today itself: a stored day ahead of today (a zone
+  // corrected west) has other corridors and another par, so it shows the
+  // streak-and-best row; the footer still says practice.
+  info.status = dnfToday(daily_, titleDay_)      ? DailyStatus::Dnf
+                : scoredToday(daily_, titleDay_) ? DailyStatus::Done
+                                                 : DailyStatus::Open;
   info.streak = currentStreak(daily_, titleDay_);
   info.haveBest = daily_.bestVsParMs != kNoBest;
   info.bestVsParMs = daily_.bestVsParMs;
@@ -124,6 +133,15 @@ FooterInfo BarCrawlMode::footerInfo(uint32_t nowMs) const {
   } else if (screen_ == Screen::Result) {
     info.left = kHintAgain;
     info.right = marks_;
+    if (motionStale(nowMs)) {
+      // The gate is fed NaN and can never fire: say why, not "tilt".
+      info.left = kNoteSensorStale;
+      info.leftAccent = true;
+      info.right = nullptr;
+    } else if (!gate_.armed() && std::fabs(tiltG_) >= kTiltDeadG) {
+      // Still tilted from the finish: the gate wants a level bar first.
+      info.left = kNoteLevelFirst;
+    }
   } else if (screen_ == Screen::Run) {
     if (runs_ < kHintRuns && game_.corridorIndex() <= 1) {
       info.left = game_.corridorIndex() == 0 ? kHintPoke : kHintLava;
@@ -131,7 +149,7 @@ FooterInfo BarCrawlMode::footerInfo(uint32_t nowMs) const {
   } else if (screen_ == Screen::Paused) {
     info.left = kHintPaused;
   }
-  info.meter = screen_ == Screen::Title || screen_ == Screen::Result;
+  info.meter = (screen_ == Screen::Title || screen_ == Screen::Result) && !motionStale(nowMs);
   info.holdPermille = info.meter ? gate_.progressPermille() : 0;
   return info;
 }

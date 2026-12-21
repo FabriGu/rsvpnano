@@ -43,6 +43,7 @@ class BarCrawlMode final : public Mode {
   void onOptionsTouch(Host &host, const Input::Event &event, const core::TouchGesture &released,
                       uint32_t nowMs);
   void startRun(Host &host, uint32_t nowMs);
+  void restartClock();
   void updateRun(Host &host, uint32_t nowMs);
   void onEvents(const Events &events, uint32_t nowMs);
   void pauseRun(Host &host, const char *reason, uint32_t nowMs);

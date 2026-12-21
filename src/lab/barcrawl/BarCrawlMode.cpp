@@ -102,6 +102,9 @@ void BarCrawlMode::update(Host &host, uint32_t nowMs) {
     updateWaiting(host, nowMs);
   } else if (screen_ == Screen::Run) {
     updateRun(host, nowMs);
+  } else if (screen_ == Screen::Paused && nowMs - lastFrameMs_ >= kFrameMs) {
+    lastFrameMs_ = nowMs;
+    render(host, false);  // the footer band only, when a note expires
   }
 }
 
@@ -128,7 +131,11 @@ void BarCrawlMode::onTouch(Host &host, const Input::Event &event, uint32_t nowMs
     pokePending_ = pokePending_ || gesture == Input::Gesture::TouchStart;
     return;
   }
-  const bool tapped = gesture == Input::Gesture::Tapped;
+  // Input's Tapped, or a quick release it called TouchEnd (moved past its
+  // tolerance but inside the tap slop). Not every isTap: a resting thumb
+  // lifting would tick.
+  const bool tapped = gesture == Input::Gesture::Tapped ||
+                      (gesture == Input::Gesture::TouchEnd && core::isDeliberateTap(released));
   if (screen_ == Screen::NoImu) {
     if (tapped) {
       host.requestExit();
@@ -270,7 +277,11 @@ void BarCrawlMode::onOptionsTouch(Host &host, const Input::Event &event,
     return;
   }
   if (!core::isDeliberateTap(released)) {
-    return;  // a resting thumb lifting must not change a stored setting
+    // A resting thumb lifting must not change a stored setting; the touch is
+    // still acknowledged so the screen does not look frozen.
+    sound::clear();
+    sound::cue(Cue::Tick);
+    return;
   }
   const Sensitivity before = sensitivity_;
   sensitivity_ = static_cast<Sensitivity>((static_cast<uint8_t>(sensitivity_) + 1) % 3);
@@ -307,16 +318,31 @@ void BarCrawlMode::startRun(Host &host, uint32_t nowMs) {
   }
   game_.startRun(plan_.seed, sensitivity_, plan_.twist);
   pokePending_ = false;
-  penaltyUntilMs_ = lastUpdateMs_ = lastFrameMs_ = nowMs;
-  idle_.reset(tiltG_, nowMs);
+  penaltyUntilMs_ = nowMs;
   sound::cue(Cue::Go);
   Serial.printf("[lab-barcrawl] run start seed %lu %s par %lu %s\n",
                 static_cast<unsigned long>(plan_.seed), twistName(plan_.twist),
                 static_cast<unsigned long>(runPar_), plan_.scored ? "daily" : "practice");
   showScreen(host, Screen::Run, nowMs);
+  restartClock();
+}
+
+// The run clock starts after the blocking work before it (par, the NVS
+// commit, the full repaint), so none of it lands in the first frame's dtMs,
+// where more than kAutoPauseGapMs would read as a stall.
+void BarCrawlMode::restartClock() {
+  const uint32_t t = millis();
+  lastUpdateMs_ = lastFrameMs_ = t;
+  idle_.reset(tiltG_, t);
 }
 
 void BarCrawlMode::updateRun(Host &host, uint32_t nowMs) {
+  if (static_cast<int32_t>(nowMs - lastUpdateMs_) < 0) {
+    // restartClock() ran after this loop took nowMs (a resume tap is handled
+    // before update with the same nowMs): nothing to advance yet, and an
+    // unsigned dtMs would wrap into a "stall".
+    return;
+  }
   const uint32_t dtMs = nowMs - lastUpdateMs_;
   lastUpdateMs_ = nowMs;
   // After a stall the samples are old too; that case is the auto-pause below.
@@ -386,16 +412,19 @@ void BarCrawlMode::pauseRun(Host &host, const char *reason, uint32_t nowMs) {
 
 void BarCrawlMode::resumeRun(Host &host, uint32_t nowMs) {
   if (motionStale(nowMs)) {
+    // A no-op tap still answers: Tick, and why it cannot resume.
     pauseReason_ = kReasonSensor;
+    sound::clear();
+    sound::cue(Cue::Tick);
+    showNote(kNoteCannotResume, true, ui::kProblemNoteMs, nowMs);
     render(host, true);
     return;
   }
   game_.setPaused(false);
   pokePending_ = false;
   pauseReason_ = nullptr;
-  lastUpdateMs_ = lastFrameMs_ = nowMs;
-  idle_.reset(tiltG_, nowMs);
   showScreen(host, Screen::Run, nowMs);
+  restartClock();
 }
 
 void BarCrawlMode::finishRun(Host &host, uint32_t nowMs) {

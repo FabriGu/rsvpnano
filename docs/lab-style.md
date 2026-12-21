@@ -28,7 +28,7 @@ The reader is the reference. A Lab screen is one of three kinds:
   - Scale 3 (21 px), headline: notice and result headlines.
   - Scale 2 (14 px), body/UI: header, footer, hints, labels and rows.
   - Scales 5..17: only a single word or number that fills the body (Pager card, ASK, "5 NEW"). 17 is the largest that fits the 120 px body.
-- Tiny glyph set, exactly: `A-Z 0-9 space ! " # % & ( ) * + , - . / : ; ? < > _`. Anything else draws "?". Banned: `' = @ [ ] | $ ^ ~ { } \`. (The font has an apostrophe, but the house style bans it: Bar Crawl's "TODAY'S RUN" is a live instance to fix.) `static_assert(lab::core::tinyTextOk(s))` checks a literal (`core/TinyText.h`: glyph set and 43 characters).
+- Tiny glyph set, exactly: `A-Z 0-9 space ! " # % & ( ) * + , - . / : ; ? < > _`. Anything else draws "?". Banned: `' = @ [ ] | $ ^ ~ { } \`. (The font has an apostrophe, but the house style bans it.) `static_assert(lab::core::tinyTextOk(s))` checks a literal (`core/TinyText.h`: glyph set and 43 characters).
 - Reader serif: `canvasSerifText(text, x, y, color, scalePercent)` follows the user's ReaderTypeface. Use it for book and user text (quotes, message bodies) and for one hero number. Percents: 30, 38, 48, 60, or 100 for a hero number. Mixed case is fine. Never switch font in the middle of a message.
 - Menu rows stay "Label: Value" in source; renderMenu draws them in caps at x 28. Leave that grid alone.
 
@@ -58,7 +58,8 @@ The reader is the reference. A Lab screen is one of three kinds:
 ## 5. Gestures and buttons
 
 - Tap: the primary action on this screen. A tap that changes a stored setting, deletes, or starts a scored run must pass `core::isDeliberateTap`.
-- Tap guard: every screen change calls `TapGuard::screenChanged()`; taps are ignored for `kTapGuardMs` = 300 afterwards. Bar Crawl's 600 ms result guard is the one documented exception.
+- Tap guard: every screen change calls `TapGuard::screenChanged()`; taps are ignored for `kTapGuardMs` = 300 afterwards.
+- Taps act on release. The one documented exception: Bar Crawl pokes on `TouchStart` during a run (a stray contact costs only the poke cooldown, and a release-only poke was invisible under a resting thumb).
 - Hold 800 ms (`kHoldMs`): a secondary or destructive command. While the finger is down show a 2 px accent meter at y 170 filling from 200 to 800 ms (`meter(d, 0, 170, 640, 2, f, focus)`). When the hold completes, show the accent footer prompt "TAP TO <VERB>" + `kCancelSuffix`; it expires after 6 s (`kConfirmTimeoutMs`). A continuous hold that manipulates something (the Rainstick dam) is fine.
 - Vertical swipe: opens the mode's options or history list; inside a list it moves one row. It never steps a value in place (Bar Crawl sensitivity moves into an options list).
 - Horizontal swipe: next or previous item.
@@ -75,7 +76,7 @@ Sine unless noted; amplitude 0.5, urgent 0.8, tick 0.4.
 |---|---|---|
 | Tick | 1800 Hz 30 ms | touch acknowledgement, menu move, abort |
 | Confirm | 1319 Hz 90 ms | a choice registered, an answer sent, a keep; also the reader cue (max 120 ms) |
-| Refused | square 330 Hz 60 ms | not allowed now (quake not charged, already kept, a tap while sand moves) |
+| Refused | square 330 Hz 60 ms | not allowed now (already kept, a tap while sand moves) |
 | Chime | 880 Hz 90, 1319 Hz 150 | something arrived |
 | Urgent | 880, 1175, 1568 Hz at 120, 120, 200 ms | needs attention now |
 | Beat / Go | 880 Hz 80 ms / 1319 Hz 300 ms | countdown, volume test / start |
@@ -83,7 +84,7 @@ Sine unless noted; amplitude 0.5, urgent 0.8, tick 0.4.
 | Done | 660 Hz 120, rest 80, 660 Hz 120 | a neutral end |
 | Error | square 330 Hz 200, rest 40, square 247 Hz 320 | a failure (replaces the 220 Hz buzz and 300 Hz sine death) |
 
-- Modes keep their own synths (Rainstick resonators, Bar Crawl and quake noise) and may add a sound only for a meaning the palette lacks. Anything under 300 Hz is square: the speaker cannot play a low sine.
+- Modes keep their own synths (Rainstick resonators, the Bar Crawl kill chirp) and may add a sound only for a meaning the palette lacks. Anything under 300 Hz is square: the speaker cannot play a low sine.
 - One cue per event. Call `sound::clear()` before Tick and Confirm so feedback is never stale (clear drops only what was queued before it). The reader side uses `ReaderHookHost::cue`, which blocks.
 
 ## 7. Empty, degraded and fatal (`ui::notice`, `LabText.h`)

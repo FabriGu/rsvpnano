@@ -20,6 +20,9 @@ constexpr char kNoteNoClock[] = "CLOCK NOT SET - PRACTICE ONLY";
 constexpr char kNoteSensNotSaved[] = "STORAGE ERROR - SENSITIVITY NOT SAVED";
 constexpr char kNoteRunNotSaved[] = "STORAGE ERROR - RUN NOT SAVED";
 constexpr char kNoteDailyNotSaved[] = "STORAGE ERROR - DAILY NOT SAVED";
+constexpr char kNoteCannotResume[] = "NO MOTION DATA - CANNOT RESUME";
+constexpr char kNoteSensorStale[] = "NO MOTION DATA - SENSOR STOPPED ANSWERING";
+constexpr char kNoteLevelFirst[] = "LEVEL THE BAR, THEN TILT AGAIN";  // fits beside 7 marks
 // Why a run is paused (pause header, right).
 constexpr char kReasonSensor[] = "NO MOTION DATA";
 constexpr char kReasonStall[] = "STALLED";
@@ -33,7 +36,9 @@ static_assert(core::tinyTextOk(kHintStart) && core::tinyTextOk(kHintPractice) &&
               "tiny font, 43 characters");
 static_assert(core::tinyTextOk(kNoteNoTap) && core::tinyTextOk(kNoteNoSpeaker) &&
                   core::tinyTextOk(kNoteNoClock) && core::tinyTextOk(kNoteSensNotSaved) &&
-                  core::tinyTextOk(kNoteRunNotSaved) && core::tinyTextOk(kNoteDailyNotSaved),
+                  core::tinyTextOk(kNoteRunNotSaved) && core::tinyTextOk(kNoteDailyNotSaved) &&
+                  core::tinyTextOk(kNoteCannotResume) && core::tinyTextOk(kNoteSensorStale) &&
+                  core::tinyTextOk(kNoteLevelFirst),
               "tiny font, 43 characters");
 static_assert(core::tinyTextOk(kReasonSensor) && core::tinyTextOk(kReasonStall) &&
                   core::tinyTextOk(kReasonStill) && core::tinyTextOk(kReasonNoProgress) &&

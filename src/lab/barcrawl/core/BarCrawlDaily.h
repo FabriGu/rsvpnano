@@ -68,6 +68,12 @@ inline bool dnfToday(const DailyState &state, int32_t today) {
   return today != kNoDay && state.day == today && state.dayMs == 0;
 }
 
+// True when today's attempt was committed and finished: dayMs is today's time.
+// False for a stored day ahead of today (its corridors and par differ).
+inline bool scoredToday(const DailyState &state, int32_t today) {
+  return today != kNoDay && state.day == today && state.dayMs != 0;
+}
+
 // Commits today's attempt as the run starts. The streak grows when the last
 // committed day was yesterday and restarts at 1 otherwise. Does nothing when
 // today's attempt is already used (dailyAvailable is false).

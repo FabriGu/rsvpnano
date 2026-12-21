@@ -15,7 +15,7 @@ style: [../lab-style.md](../lab-style.md). Run **Lab > Motion check** first.
 |---|---|
 | Tip the bar | The hero runs downhill. Boulders roll with the same tilt at 0.6x. |
 | A contact lands on the glass | Poke (`TouchStart`): kills walkers within 34 px for 120 ms; 250 ms cooldown. Releases and swipes do nothing in a run. |
-| Tilt the right end down to full speed, hold 500 ms | Starts a run from the title or the result (2 px accent meter at y 170). The bar must be level once first, so a run that ends tilted toward the exit cannot start the next. No tap needed: a tap says `NO TAP NEEDED - TILT RIGHT END DOWN`. |
+| Tilt the right end down to full speed, hold 500 ms | Starts a run from the title or the result (2 px accent meter at y 170). The bar must be level once first, so a run that ends tilted toward the exit cannot start the next (the result footer says `LEVEL THE BAR, THEN TILT AGAIN` while it waits). No tap needed: a tap says `NO TAP NEEDED - TILT RIGHT END DOWN`. |
 | Swipe up or down on the title | Options: `Sensitivity: Low/Med/High` (deliberate tap cycles and saves), `Back`. |
 | BOOT tap | Run: pause. Pause: Lab list (a daily stays DNF). Options: title. Elsewhere: Lab list. |
 | PWR tap | Run: nothing, on purpose, so a grip cannot quit. Elsewhere: main menu. |
@@ -92,7 +92,7 @@ are not comparable. Also reads `lab_xflip`. The ghost is RAM only.
 | Situation | What you see |
 |---|---|
 | No motion sensor | notice `NO MOTION SENSOR` / `BAR CRAWL STEERS BY TILTING THE BAR` / `BOOT FOR LAB LIST`; tap or BOOT leaves |
-| Sensor stops answering (500 ms) | title: `NO MOTION DATA - SENSOR STOPPED ANSWERING` instead of the ruler, and no start; run: pauses, header `NO MOTION DATA` |
+| Sensor stops answering (500 ms) | title: `NO MOTION DATA - SENSOR STOPPED ANSWERING` instead of the ruler, and no start; result: the same text in the footer instead of the hint; run: pauses, header `NO MOTION DATA`; a resume tap then ticks and says `NO MOTION DATA - CANNOT RESUME` |
 | Loop stall > 250 ms / bar still 20 s / no clear 2 min | pause header `STALLED` / `BAR PUT DOWN` / `NO PROGRESS` |
 | Clock not set | title `RANDOM PRACTICE`, `LAB > SET CLOCK FOR THE DAILY`, footer `CLOCK NOT SET - PRACTICE ONLY` (rotates every 4 s) |
 | No speaker | footer `NO SPEAKER - WATCH THE FLASHES` (rotates); every cue has a visual twin |
