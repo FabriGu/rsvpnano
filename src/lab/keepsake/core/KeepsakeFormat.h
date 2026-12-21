@@ -22,6 +22,10 @@
 // own file name and is kept byte for byte.
 namespace lab::keepsake {
 
+// The one ellipsis: a cut quote, a cut label, a trimmed sentence end.
+constexpr char kEllipsis[] = "...";
+constexpr size_t kEllipsisLength = sizeof(kEllipsis) - 1;
+
 struct KeepRecord {
   uint32_t epoch = 0;       // seconds since 1970 UTC; 0 when the clock was not set
   char bookPath[kMaxPathBytes] = {};
@@ -81,13 +85,16 @@ size_t limitWords(const char *text, size_t maxWords, char *out, size_t outSize);
 // found at wordIndex for a jump to be trusted.
 size_t firstQuoteWord(const char *text, char *out, size_t outSize);
 
-// Text for the 5x7 UI font, which has no accented letters: each character
-// of the storage encoding outside ASCII becomes one '?'.
+// Text for the 5x7 UI font: upper case, Latin-1 accented letters folded to
+// ASCII (A-acute to A, c-cedilla to C, sharp s to SS ...), control characters
+// to a space, and every other character the font lacks (other letters of the
+// storage encoding, ' = @ [ ] | $ ^ ~ { } \ and the like) to one '?'.
 size_t tinyLabel(const char *in, char *out, size_t outSize);
 
 // A reader footer note that names a kept sentence by its first words, for when
 // nothing replays: `prefix` + as many whole words of `text` as fit in
-// maxChars, then "..." if words were left out. Returns the length.
+// maxChars, then "..." if words were left out, folded by tinyLabel(). Returns
+// the length.
 size_t keptNote(const char *prefix, const char *text, size_t maxChars, char *out, size_t outSize);
 
 // Builds the text of a keep word by word, never overflowing and never ending

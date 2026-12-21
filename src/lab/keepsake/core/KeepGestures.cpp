@@ -20,15 +20,6 @@ KeepGesture KeepGestures::feed(float ax, float ay, float az, uint32_t tMs, bool 
   const bool wasRested = rest_.rested();
   rest_.onSample(shake_.lastHighPassG(), tMs);
 
-  if (!wasRested && rest_.rested()) {
-    // At rest again after a keep: listen for the correction from now on. The
-    // shake detector has no way to end its dead time alone, so it starts over;
-    // its gravity estimate is rebuilt from the next sample, and the bar is at
-    // rest, so that sample is a good one.
-    shake_.reset();
-    knock_.clearRefractory();
-  }
-
   if (!shook && !knocked) {
     return KeepGesture::None;
   }
@@ -36,6 +27,9 @@ KeepGesture KeepGestures::feed(float ax, float ay, float az, uint32_t tMs, bool 
     suppressed_ = true;  // the hand never stopped: the same shake, not a new one
     return KeepGesture::None;
   }
+  // Whatever the caller makes of it (keep, swap, undo, refusal), the next
+  // gesture waits for rest.
+  rest_.onKeep(tMs);
   onsetMs_ = shook ? shake_.onsetMs() : knock_.onsetMs();
   return shook ? KeepGesture::Shake : KeepGesture::Knock;
 }
