@@ -1,8 +1,11 @@
 #include "lab/pager/core/MessageQueue.h"
 
+#include <strings.h>
+
 #include <cstdio>
 #include <cstring>
 
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerText.h"
 
 namespace lab::pager {
@@ -12,17 +15,6 @@ namespace {
 // Matches lab::core::kClockMinValidEpoch (2026-01-01): anything earlier is a
 // clock that was never set.
 constexpr uint32_t kMinValidEpoch = 1767225600u;
-
-char lowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
-
-bool equalsIgnoreCase(const char *a, const char *b) {
-  for (; *a != '\0' && *b != '\0'; ++a, ++b) {
-    if (lowerAscii(*a) != lowerAscii(*b)) {
-      return false;
-    }
-  }
-  return *a == '\0' && *b == '\0';
-}
 
 }  // namespace
 
@@ -42,15 +34,15 @@ bool parsePriority(const char *text, Priority &priority) {
   if (text == nullptr) {
     return false;
   }
-  if (equalsIgnoreCase(text, "quiet")) {
+  if (strcasecmp(text, "quiet") == 0) {
     priority = Priority::Quiet;
     return true;
   }
-  if (equalsIgnoreCase(text, "normal")) {
+  if (strcasecmp(text, "normal") == 0) {
     priority = Priority::Normal;
     return true;
   }
-  if (equalsIgnoreCase(text, "urgent")) {
+  if (strcasecmp(text, "urgent") == 0) {
     priority = Priority::Urgent;
     return true;
   }
@@ -200,7 +192,7 @@ void MessageQueue::clear() {
 bool messageAgeSeconds(const Message &message, uint32_t nowMs, uint32_t nowEpoch,
                        uint32_t &seconds) {
   if (message.thisSession) {
-    seconds = (nowMs - message.receivedMs) / 1000u;
+    seconds = elapsedMs(nowMs, message.receivedMs) / 1000u;
     return true;
   }
   if (message.epoch >= kMinValidEpoch && nowEpoch >= kMinValidEpoch && nowEpoch >= message.epoch) {

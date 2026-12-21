@@ -10,7 +10,6 @@
 #include "lab/pager/core/AccessKey.h"
 #include "lab/pager/core/PagerText.h"
 #include "lab/pager/core/PagerTuning.h"
-#include "lab/pager/core/UrlCodec.h"
 #include "text/LatinText.h"
 
 namespace lab::pager::api {
@@ -33,8 +32,8 @@ PagerNet *gNet = nullptr;
 
 // Handlers run one at a time on the main loop, deep inside the WebServer's
 // call stack, so their working buffers are static rather than on that stack.
+// They stamp everything with gSession->nowMs, the loop's one clock.
 char gText[kMaxMessageChars + 1];
-char gFormValue[kMaxBodyBytes + 1];
 char gReply[1792];
 
 bool storageByte(uint32_t codepoint, uint8_t &byte) {
@@ -111,29 +110,15 @@ void handleSay() {
   if (!admit() || !requirePost()) {
     return;
   }
+  // The text is the raw body when there is one (text/plain), else msg= from
+  // the query string or a form. Options come from the query string or form.
   const String plain = gServer->arg("plain");
-  String contentType = gServer->header("Content-Type");
-  contentType.toLowerCase();
-
-  // A body the server passed through as "plain" is the message, unless it is
-  // a form that arrived without the form Content-Type (see UrlCodec.h).
-  const bool plainIsForm = plain.length() > 0 && !contentType.startsWith("text/") &&
-                           formField(plain.c_str(), "msg", gFormValue, sizeof(gFormValue), kMaxBodyBytes);
-  const String msgArg = gServer->arg("msg");
-  const char *source = plainIsForm ? gFormValue : (plain.length() > 0 ? plain.c_str() : msgArg.c_str());
-  if (fold(source, gText, sizeof(gText), kMaxMessageChars) == 0) {
+  const String source = plain.length() > 0 ? plain : gServer->arg("msg");
+  if (fold(source.c_str(), gText, sizeof(gText), kMaxMessageChars) == 0) {
     sendText(400, kSayHint);
     return;
   }
-
-  // Options come from the query string or the form; a mis-typed form body
-  // keeps them next to its msg.
-  auto option = [&](const char *name, char *out, size_t cap, size_t maxChars) {
-    char raw[96];
-    if (plainIsForm && formField(plain.c_str(), name, raw, sizeof(raw), sizeof(raw) - 1) &&
-        raw[0] != '\0') {
-      return fold(raw, out, cap, maxChars);
-    }
+  auto option = [](const char *name, char *out, size_t cap, size_t maxChars) {
     return fold(gServer->arg(name).c_str(), out, cap, maxChars);
   };
 
@@ -159,7 +144,7 @@ void handleSay() {
     copyText(heading, sizeof(heading), from[0] != '\0' ? from : title);
   }
 
-  gSession->presenter.postMessage(priority, heading, gText, millis(), lab::clock::epochUtc());
+  gSession->presenter.postMessage(priority, heading, gText, gSession->nowMs, lab::clock::epochUtc());
   sendText(200, "OK");
 }
 
@@ -210,7 +195,7 @@ void handleMeter() {
     update.hasState = true;
   }
 
-  const MeterResult result = gSession->presenter.updateMeter(update, millis());
+  const MeterResult result = gSession->presenter.updateMeter(update, gSession->nowMs);
   switch (result.outcome) {
     case MeterOutcome::Invalid:
       sendText(400, result.reason);
@@ -251,7 +236,7 @@ void handleAsk() {
     return;
   }
 
-  const uint16_t id = gSession->presenter.startAsk(question, optionA, optionB, timeoutS, millis());
+  const uint16_t id = gSession->presenter.startAsk(question, optionA, optionB, timeoutS, gSession->nowMs);
   if (id == 0) {
     sendText(409, "a question is already waiting for an answer");
     return;
@@ -294,8 +279,8 @@ void handleStatus() {
   if (!admit()) {
     return;
   }
-  const uint32_t nowMs = millis();
   PagerSession &session = *gSession;
+  const uint32_t nowMs = session.nowMs;
   TextBuf json(gReply, sizeof(gReply));
   json.addf("{\"unread\":%u,\"waiting\":%u,\"view\":\"%s\",\"dnd\":%s,\"faceDown\":%s,",
             static_cast<unsigned>(session.queue.unreadCount()),
@@ -374,6 +359,10 @@ void handleDebug() {
                          : (session.flip.faceDown() ? "face-down" : "face-up"));
   out.addf("flip_z_sign: %d\n", static_cast<int>(session.flip.zSign()));
   out.addf("raise_hp_g: %.3f\n", static_cast<double>(session.raise.lastHighPassG()));
+  out.addf("raise_hp_peak_g: %.3f\n", static_cast<double>(session.raise.takePeakHighPassG()));
+  out.addf("long_axis_g: %.3f\n", static_cast<double>(session.lastLongAxisG));
+  out.addf("tilt_armed: %s\n", session.ask.tiltArmed() ? "yes" : "no");
+  out.addf("tilt_side: %d\n", session.ask.tiltSide());
   out.addf("view: %s\n", viewName(session.presenter.view()));
   out.addf("dnd: %s\n", session.presenter.manualDnd() ? "menu" : (session.presenter.faceDown() ? "face-down" : "off"));
   out.addf("online: %s\n", gNet->online() ? "yes" : "no");
@@ -432,8 +421,6 @@ void registerRoutes(WebServer &server, PagerSession &session, PagerNet &net) {
   gSession = &session;
   gNet = &net;
 
-  static const char *kCollectedHeaders[] = {"Content-Type"};
-  server.collectHeaders(kCollectedHeaders, 1);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/say", HTTP_ANY, handleSay);
   server.on("/meter", HTTP_ANY, handleMeter);

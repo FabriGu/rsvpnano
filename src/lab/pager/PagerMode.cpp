@@ -30,6 +30,7 @@
 #include "lab/pager/PagerScreens.h"
 #include "lab/pager/PagerSession.h"
 #include "lab/pager/PagerViews.h"
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerText.h"
 #include "lab/pager/core/SampleWatchdog.h"
 #include "lab/pager/core/WordPacer.h"
@@ -65,7 +66,10 @@ class PagerMode final : public Mode {
   const char *label() const override { return "Pager"; }
   bool keepAwake() const override { return true; }  // it is a desk display
 
-  void enter(Host &host, uint32_t nowMs) override {
+  // One millis() read per entry point (enter, update, render, onTouch,
+  // onButton, leave); the framework's nowMs is older than the handlers' stamps
+  // and is ignored. Handlers use gSession.nowMs.
+  void enter(Host &host, uint32_t) override {
     entered_ = true;
     exitRequested_ = false;
     stage_ = Stage::Live;
@@ -75,7 +79,6 @@ class PagerMode final : public Mode {
     gSession.queue.clear();
     gSession.meters.clear();
     gSession.ask.reset();
-    gSession.presenter.reset(nowMs);
     gSession.accessKey[0] = '\0';
     gSession.haveSample = false;
     gSession.clockWrittenToRtc = false;
@@ -142,12 +145,13 @@ class PagerMode final : public Mode {
       }
     }
 
-    // millis(), not nowMs: connecting blocked for a while.
+    // The one clock read of enter(), after connecting blocked for a while.
     const uint32_t startMs = millis();
+    gSession.nowMs = startMs;
     gSession.presenter.reset(startMs);
     lastRevision_ = 0;
     lastView_ = View::Idle;
-    viewChangedMs_ = startMs;
+    tapGuard_.screenChanged(startMs);
     lastRenderMs_ = startMs;
     lastOnline_ = false;
     forceRender_ = true;
@@ -177,8 +181,10 @@ class PagerMode final : public Mode {
     if (!entered_) {
       return;
     }
+    const uint32_t nowMs = millis();
+    gSession.nowMs = nowMs;
     if (stage_ == Stage::Leaving) {
-      if (!exitRequested_ && millis() - stageStartMs_ >= kExitNoticeMs) {
+      if (!exitRequested_ && elapsedMs(nowMs, stageStartMs_) >= kExitNoticeMs) {
         exitRequested_ = true;
         host.requestExit();
       }
@@ -190,14 +196,7 @@ class PagerMode final : public Mode {
     }
 
     Presenter &presenter = gSession.presenter;
-    gNet.update(gServer, millis());  // runs the HTTP handlers
-    // One clock for the rest of this pass, read here and not taken from the
-    // App. The App's value is from the top of its loop, so it is older than
-    // what the handlers above and enter() stamped with millis(), and
-    // "now - then" with `then` in the future is 49 days: questions expired and
-    // lanes vanished the moment they arrived, and the calibration prompt
-    // closed on its first frame.
-    const uint32_t nowMs = millis();
+    gNet.update(gServer, nowMs);  // runs the HTTP handlers, which stamp with gSession.nowMs
     lab::sound::tick(nowMs);
     pollMotion(host, nowMs);
     presenter.tick(nowMs, lab::clock::epochUtc(), host.readerWpm());
@@ -220,7 +219,7 @@ class PagerMode final : public Mode {
     const View view = presenter.view();
     if (view != lastView_) {
       lastView_ = view;
-      viewChangedMs_ = nowMs;
+      screenChanged(nowMs);
     }
     if (gNet.online() != lastOnline_) {
       lastOnline_ = gNet.online();
@@ -231,12 +230,13 @@ class PagerMode final : public Mode {
     }
     if (stage_ == Stage::History &&
         (view == View::Ask || view == View::Dark || presenter.cardUrgent() ||
-         nowMs - stageStartMs_ >= kHistoryIdleCloseMs)) {
-      closeStage();
+         elapsedMs(nowMs, stageStartMs_) >= kHistoryIdleCloseMs)) {
+      closeStage(nowMs);
     }
     if (stage_ == Stage::Calibrate &&
-        (view != View::Idle || gSession.flip.calibrated() || nowMs - stageStartMs_ >= kCalibratePromptMs)) {
-      closeStage();
+        (view != View::Idle || gSession.flip.calibrated() ||
+         elapsedMs(nowMs, stageStartMs_) >= kCalibratePromptMs)) {
+      closeStage(nowMs);
     }
 
     applyLight(host, nowMs);
@@ -247,8 +247,59 @@ class PagerMode final : public Mode {
     if (!entered_) {
       return;
     }
-    DisplayManager &display = host.display();
+    draw(host, millis());
+  }
+
+  void onTouch(Host &host, const Input::Event &event, uint32_t) override {
+    if (!entered_ || stage_ == Stage::Leaving) {
+      return;
+    }
     const uint32_t nowMs = millis();
+    Presenter &presenter = gSession.presenter;
+    if (presenter.faceDown()) {
+      tracker_.cancel();  // a panel lying on the desk can ghost-touch
+      return;
+    }
+    if (stage_ == Stage::History) {
+      onHistoryTouch(host, event, nowMs);
+      return;
+    }
+    if (event.gesture == Input::Gesture::TouchStart) {
+      presenter.noteActivity(nowMs);
+      // The tap you aimed at one screen must not act on the next one: a
+      // finger that lands inside the guard is not tracked at all.
+      if (tapGuard_.accepts(nowMs)) {
+        tracker_.start(event.x, event.y, nowMs);
+      }
+      return;
+    }
+    if (event.gesture == Input::Gesture::TouchMove) {
+      tracker_.move(event.x, event.y);
+      return;
+    }
+    if (!Input::isTouchReleaseGesture(event.gesture) || !tracker_.active()) {
+      return;
+    }
+    const core::TouchGesture gesture = tracker_.release(event.x, event.y, nowMs);
+    if (stage_ == Stage::Calibrate) {
+      if (core::isDeliberateTap(gesture)) {
+        calibrateZ(host, nowMs);
+      }
+      return;
+    }
+    const View view = presenter.view();
+    if (gesture.isTap) {
+      presenter.onTap(event.x, nowMs);
+    } else if (gesture.isVSwipe && view != View::Ask && view != View::Replay) {
+      openHistory(host, nowMs);
+    } else {
+      presenter.noteActivity(nowMs);
+    }
+  }
+
+ private:
+  void draw(Host &host, uint32_t nowMs) {
+    DisplayManager &display = host.display();
     switch (stage_) {
       case Stage::Leaving:
         screens::notice(display, leaveLine1_.c_str(), leaveLine2_.c_str());
@@ -267,51 +318,6 @@ class PagerMode final : public Mode {
     }
   }
 
-  void onTouch(Host &host, const Input::Event &event, uint32_t nowMs) override {
-    if (!entered_ || stage_ == Stage::Leaving) {
-      return;
-    }
-    Presenter &presenter = gSession.presenter;
-    if (presenter.faceDown()) {
-      tracker_.cancel();  // a panel lying on the desk can ghost-touch
-      return;
-    }
-    if (stage_ == Stage::History) {
-      onHistoryTouch(host, event, nowMs);
-      return;
-    }
-    if (event.gesture == Input::Gesture::TouchStart) {
-      tracker_.start(event.x, event.y, nowMs);
-      // The tap you aimed at one screen must not act on the next one.
-      tapCounts_ = nowMs - viewChangedMs_ >= kTapGuardMs;
-      presenter.noteActivity(nowMs);
-      return;
-    }
-    if (event.gesture == Input::Gesture::TouchMove) {
-      tracker_.move(event.x, event.y);
-      return;
-    }
-    if (!Input::isTouchReleaseGesture(event.gesture) || !tracker_.active()) {
-      return;
-    }
-    const core::TouchGesture gesture = tracker_.release(event.x, event.y, nowMs);
-    if (stage_ == Stage::Calibrate) {
-      if (core::isDeliberateTap(gesture)) {
-        calibrateZ(host);
-      }
-      return;
-    }
-    const View view = presenter.view();
-    if (gesture.isTap && tapCounts_) {
-      presenter.onTap(event.x, nowMs);
-    } else if (gesture.isVSwipe && view != View::Ask && view != View::Replay) {
-      openHistory(host, nowMs);
-    } else {
-      presenter.noteActivity(nowMs);
-    }
-  }
-
- private:
   // Everything the mode started except the screen. Idempotent.
   void stopServices() {
     if (syncPending_) {
@@ -338,10 +344,16 @@ class PagerMode final : public Mode {
     screens::notice(host.display(), line1, line2);
   }
 
-  void closeStage() {
+  void closeStage(uint32_t nowMs) {
     stage_ = Stage::Live;
-    tracker_.cancel();
+    screenChanged(nowMs);
     forceRender_ = true;
+  }
+
+  // Every screen change: a finger already down was aimed at the old screen.
+  void screenChanged(uint32_t nowMs) {
+    tapGuard_.screenChanged(nowMs);
+    tracker_.cancel();
   }
 
   void pollMotion(Host &host, uint32_t nowMs) {
@@ -393,10 +405,11 @@ class PagerMode final : public Mode {
     if (gSession.raise.feed(sample.ax, sample.ay, sample.az, sample.tMs)) {
       presenter.onRaise(nowMs);
     }
-    presenter.onTilt(longAxisG(sample, host.orientation(), xFlip_), nowMs);
+    gSession.lastLongAxisG = longAxisG(sample, host.orientation(), xFlip_);
+    presenter.onTilt(gSession.lastLongAxisG, nowMs);
   }
 
-  void calibrateZ(Host &host) {
+  void calibrateZ(Host &host, uint32_t nowMs) {
     const int8_t sign = gSession.haveSample ? FlipDetector::signFromFlat(gSession.lastSample.az) : 0;
     if (sign == 0) {
       forceRender_ = true;  // the screen says "NOT FLAT YET"
@@ -407,7 +420,7 @@ class PagerMode final : public Mode {
     }
     gSession.flip.configure(sign);
     Serial.printf("[pager] z sign learned: %d\n", static_cast<int>(sign));
-    closeStage();
+    closeStage(nowMs);
   }
 
   // One brightness call per transition, never per frame.
@@ -475,14 +488,14 @@ class PagerMode final : public Mode {
     }
     // A flood of requests must not turn into a flood of 35 ms flushes.
     const uint32_t gap = view == View::Meters ? kMeterRedrawMs : kMinRenderGapMs;
-    if (!forceRender_ && !wordChanged && nowMs - lastRenderMs_ < gap) {
+    if (!forceRender_ && !wordChanged && elapsedMs(nowMs, lastRenderMs_) < gap) {
       return;
     }
     forceRender_ = false;
     lastRevision_ = presenter.revision();
     lastPhase_ = phase;
     lastRenderMs_ = nowMs;
-    render(host, false);
+    draw(host, nowMs);
   }
 
   // --- History / menu --------------------------------------------------------
@@ -527,7 +540,7 @@ class PagerMode final : public Mode {
     menu_.setItems(std::move(items), 0);
     stage_ = Stage::History;
     stageStartMs_ = nowMs;
-    tracker_.cancel();
+    screenChanged(nowMs);
     menu_.render(host.display());
   }
 
@@ -547,14 +560,14 @@ class PagerMode final : public Mode {
     const size_t row = menu_.selected();
     switch (row) {
       case 0:
-        closeStage();
+        closeStage(nowMs);
         return;
       case 1:
         presenter.clearAll();
         if (!log::clear()) {
           Serial.println("[pager] CLEAR ALL: the log files could not be deleted");
         }
-        closeStage();
+        closeStage(nowMs);
         return;
       case 2:
         host.setAutoOpenOnBoot(autoStartOn(host) ? nullptr : kModeId);
@@ -570,7 +583,7 @@ class PagerMode final : public Mode {
         if (row - kMenuFixedRows < historyCount_) {
           presenter.replayFromHistory(historyIds_[row - kMenuFixedRows], nowMs);
         }
-        closeStage();
+        closeStage(nowMs);
         return;
     }
   }
@@ -588,9 +601,8 @@ class PagerMode final : public Mode {
   SampleWatchdog imuWatchdog_;
 
   core::TouchTracker tracker_;
-  bool tapCounts_ = false;
+  core::TapGuard tapGuard_;
   View lastView_ = View::Idle;
-  uint32_t viewChangedMs_ = 0;
 
   bool forceRender_ = false;
   bool lastOnline_ = false;

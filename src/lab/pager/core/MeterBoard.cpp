@@ -1,5 +1,7 @@
 #include "lab/pager/core/MeterBoard.h"
 
+#include <strings.h>
+
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -10,17 +12,6 @@
 namespace lab::pager {
 
 namespace {
-
-char lowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
-
-bool equalsIgnoreCase(const char *a, const char *b) {
-  for (; *a != '\0' && *b != '\0'; ++a, ++b) {
-    if (lowerAscii(*a) != lowerAscii(*b)) {
-      return false;
-    }
-  }
-  return *a == '\0' && *b == '\0';
-}
 
 MeterResult invalid(const char *reason) {
   MeterResult result;
@@ -67,7 +58,7 @@ bool parseLaneState(const char *text, LaneState &state) {
   }
   const LaneState all[] = {LaneState::Running, LaneState::Waiting, LaneState::Done, LaneState::Failed};
   for (LaneState candidate : all) {
-    if (equalsIgnoreCase(text, laneStateName(candidate))) {
+    if (strcasecmp(text, laneStateName(candidate)) == 0) {
       state = candidate;
       return true;
     }
@@ -286,7 +277,7 @@ bool MeterBoard::isStale(const Lane &lane, uint32_t nowMs) {
 
 uint32_t MeterBoard::elapsedSeconds(const Lane &lane, uint32_t nowMs) {
   const uint32_t endMs = lane.finished() ? lane.finishedMs : nowMs;
-  return (endMs - lane.createdMs) / 1000u;
+  return elapsedMs(endMs, lane.createdMs) / 1000u;
 }
 
 int MeterBoard::percent(const Lane &lane) {
@@ -311,13 +302,13 @@ bool MeterBoard::etaSeconds(const Lane &lane, uint32_t nowMs, uint32_t &seconds)
   const EtaSample &first = oldestSample(lane);
   const EtaSample &last = newestSample(lane);
   const float progressed = last.value - first.value;
-  const uint32_t spanMs = last.tMs - first.tMs;
+  const uint32_t spanMs = elapsedMs(last.tMs, first.tMs);
   if (progressed <= 0.0f || spanMs == 0) {
     return false;
   }
   const double remainingMs = static_cast<double>(lane.max - last.value) *
                              static_cast<double>(spanMs) / static_cast<double>(progressed);
-  const double sinceUpdateMs = static_cast<double>(nowMs - last.tMs);
+  const double sinceUpdateMs = static_cast<double>(elapsedMs(nowMs, last.tMs));
   double leftMs = remainingMs - sinceUpdateMs;
   if (leftMs < 0.0) {
     leftMs = 0.0;
@@ -347,7 +338,7 @@ void MeterBoard::formatStatus(const Lane &lane, uint32_t nowMs, char *out, size_
 
   const bool stale = isStale(lane, nowMs);
   if (stale) {
-    formatDuration((nowMs - lane.updatedMs) / 1000u, duration, sizeof(duration));
+    formatDuration(elapsedMs(nowMs, lane.updatedMs) / 1000u, duration, sizeof(duration));
   }
   if (lane.determinate && lane.state == LaneState::Running) {
     const int pct = percent(lane);

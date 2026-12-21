@@ -124,7 +124,6 @@ class Presenter {
 
   uint32_t revision_ = 1;
   uint16_t wpm_ = 300;
-  uint32_t lastEpoch_ = 0;
 
   uint16_t current_ = 0;       // id of the message on the card, 0 = none
   bool replaying_ = false;

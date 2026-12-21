@@ -16,6 +16,12 @@ namespace lab::pager {
 // the sensors and draws it) and the HTTP handlers (which feed it from the
 // network and report it). One static instance; main loop only.
 struct PagerSession {
+  // The one clock of this loop pass: PagerMode::update reads millis() once and
+  // stores it here before the HTTP handlers run, and every handler stamps with
+  // it. (A second read in the same pass is later, so an "elapsed" between the
+  // two would underflow to 49 days and expire what just arrived.)
+  uint32_t nowMs = 0;
+
   MessageQueue queue;
   MeterBoard meters;
   AskState ask;
@@ -29,6 +35,7 @@ struct PagerSession {
   // For /debug.
   MotionSample lastSample;
   bool haveSample = false;
+  float lastLongAxisG = 0.0f;
   bool imuOk = false;
   bool speakerOk = false;
   bool tinySetOk = true;  // core::inTinySet agrees with the display's glyph table

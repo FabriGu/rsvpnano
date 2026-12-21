@@ -59,8 +59,7 @@ uint32_t AskState::remainingSeconds(uint32_t nowMs) const {
   return elapsed >= timeoutMs_ ? 0 : (timeoutMs_ - elapsed + 999u) / 1000u;
 }
 
-bool AskState::answer(int side, uint32_t nowMs) {
-  (void)nowMs;
+bool AskState::answer(int side) {
   if (!pending() || (side != 0 && side != 1)) {
     return false;
   }
@@ -98,10 +97,10 @@ bool AskState::feedTilt(float longAxisG, uint32_t nowMs) {
     tiltSinceMs_ = nowMs;
     return false;
   }
-  if (nowMs - tiltSinceMs_ < kTiltAnswerHoldMs) {
+  if (elapsedMs(nowMs, tiltSinceMs_) < kTiltAnswerHoldMs) {
     return false;
   }
-  return answer(side, nowMs);
+  return answer(side);
 }
 
 bool AskState::tick(uint32_t nowMs) {

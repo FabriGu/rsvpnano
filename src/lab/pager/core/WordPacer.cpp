@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerText.h"
 
 namespace lab::pager {
@@ -143,7 +144,7 @@ size_t WordPacer::index(uint32_t nowMs) const {
   if (wordCount_ == 0) {
     return 0;
   }
-  const size_t position = static_cast<size_t>((nowMs - startMs_) / intervalMs_);
+  const size_t position = static_cast<size_t>(elapsedMs(nowMs, startMs_) / intervalMs_);
   return position < wordCount_ ? position : wordCount_ - 1;
 }
 
@@ -151,7 +152,7 @@ bool WordPacer::done(uint32_t nowMs) const {
   if (!active_) {
     return true;
   }
-  return nowMs - startMs_ >= static_cast<uint32_t>(wordCount_) * intervalMs_ + kReplayTailMs;
+  return elapsedMs(nowMs, startMs_) >= static_cast<uint32_t>(wordCount_) * intervalMs_ + kReplayTailMs;
 }
 
 }  // namespace lab::pager

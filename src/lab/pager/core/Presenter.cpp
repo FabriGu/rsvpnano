@@ -2,6 +2,7 @@
 
 #include <cstdio>
 
+#include "lab/pager/core/Elapsed.h"
 #include "lab/pager/core/PagerText.h"
 
 namespace lab::pager {
@@ -100,8 +101,8 @@ bool Presenter::takeHistoryRequest() {
 }
 
 bool Presenter::dimmed(uint32_t nowMs) const {
-  return view() == View::Idle && wasIdle_ && nowMs - lastActivityMs_ >= kIdleDimAfterMs &&
-         nowMs - idleSinceMs_ >= kIdleDimAfterMs;
+  return view() == View::Idle && wasIdle_ && elapsedMs(nowMs, lastActivityMs_) >= kIdleDimAfterMs &&
+         elapsedMs(nowMs, idleSinceMs_) >= kIdleDimAfterMs;
 }
 
 const Message *Presenter::card() const { return queue_.find(current_); }
@@ -315,7 +316,7 @@ void Presenter::onTap(int x, uint32_t nowMs) {
   activity(nowMs);
   switch (current) {
     case View::Ask:
-      if (ask_.pending() && ask_.answer(x < kAskSplitX ? 0 : 1, nowMs)) {
+      if (ask_.pending() && ask_.answer(x < kAskSplitX ? 0 : 1)) {
         askAnswered(nowMs);
       }
       break;
@@ -467,12 +468,11 @@ void Presenter::clearAll() {
 
 void Presenter::tick(uint32_t nowMs, uint32_t nowEpoch, uint16_t wpm) {
   wpm_ = wpm;
-  lastEpoch_ = nowEpoch;
 
   if (ask_.tick(nowMs)) {
     bump();  // the question expired unanswered
   }
-  if (askFlashActive_ && nowMs - askFlashStartMs_ >= kAskFlashMs) {
+  if (askFlashActive_ && elapsedMs(nowMs, askFlashStartMs_) >= kAskFlashMs) {
     askFlashActive_ = false;
     bump();
   }
@@ -497,7 +497,7 @@ void Presenter::tick(uint32_t nowMs, uint32_t nowEpoch, uint16_t wpm) {
       bump();
     }
   }
-  if (summaryActive_ && nowMs - summaryStartMs_ >= kDndSummaryMs) {
+  if (summaryActive_ && elapsedMs(nowMs, summaryStartMs_) >= kDndSummaryMs) {
     summaryActive_ = false;
     bump();
   }
@@ -528,8 +528,8 @@ void Presenter::tick(uint32_t nowMs, uint32_t nowEpoch, uint16_t wpm) {
   }
 
   // Urgent: re-beep once a minute while it is the visible card, for a while.
-  if (view() == View::Card && cardUrgent() && nowMs - urgentShownMs_ < kUrgentMaxMs &&
-      nowMs - urgentBeepMs_ >= kUrgentRebeepMs) {
+  if (view() == View::Card && cardUrgent() && elapsedMs(nowMs, urgentShownMs_) < kUrgentMaxMs &&
+      elapsedMs(nowMs, urgentBeepMs_) >= kUrgentRebeepMs) {
     urgentBeepMs_ = nowMs;
     cue(Cue::Urgent);
   }

@@ -47,6 +47,13 @@ class RaiseDetector {
   bool feed(float ax, float ay, float az, uint32_t tMs);
   // The last high-passed magnitude in g, for /debug.
   float lastHighPassG() const { return lastHighPassG_; }
+  // The largest high-passed magnitude since the last call, for /debug: the
+  // number to compare with kRaiseG after a real pick-up. Resets it.
+  float takePeakHighPassG() {
+    const float peak = peakHighPassG_;
+    peakHighPassG_ = 0.0f;
+    return peak;
+  }
 
  private:
   core::GravityFilter gravity_;
@@ -57,6 +64,7 @@ class RaiseDetector {
   uint32_t sinceMs_ = 0;
   uint32_t lastFireMs_ = 0;
   float lastHighPassG_ = 0.0f;
+  float peakHighPassG_ = 0.0f;
 };
 
 }  // namespace lab::pager

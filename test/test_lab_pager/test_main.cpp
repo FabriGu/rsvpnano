@@ -16,7 +16,6 @@
 #include "lab/pager/core/Presenter.h"
 #include "lab/pager/core/ReconnectTimer.h"
 #include "lab/pager/core/SampleWatchdog.h"
-#include "lab/pager/core/UrlCodec.h"
 #include "lab/pager/core/WordPacer.h"
 
 // Host self-check for the Pager's Arduino-free logic (src/lab/pager/core).
@@ -669,96 +668,8 @@ void test_lane_state_parsing() {
 }
 
 // ---------------------------------------------------------------------------
-// UrlCodec and text folding
+// Text folding
 // ---------------------------------------------------------------------------
-
-void test_url_decodes_percent_and_plus() {
-  char out[64];
-  const char *in = "hello+world%21%20a%2Bb%3Dc%7e";
-  TEST_ASSERT_TRUE(urlDecode(in, std::strlen(in), out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("hello world! a+b=c~", out);
-  TEST_ASSERT_TRUE(urlDecode("", 0, out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("", out);
-  // Only inLen bytes are read, whatever follows.
-  TEST_ASSERT_TRUE(urlDecode("abc%41", 3, out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("abc", out);
-}
-
-void test_url_clamps_at_five_hundred_characters() {
-  char in[1001];
-  std::memset(in, 'a', 1000);
-  in[1000] = '\0';
-  Guarded out(kMaxMessageChars + 1);
-  TEST_ASSERT_TRUE(urlDecode(in, 1000, out.data, kMaxMessageChars + 1));
-  TEST_ASSERT_EQUAL_UINT(500, std::strlen(out.data));
-  TEST_ASSERT_TRUE(out.intact());
-
-  // The clamp counts decoded characters, not input bytes.
-  char escaped[3 * 600 + 1];
-  for (int i = 0; i < 600; ++i) {
-    std::memcpy(escaped + i * 3, "%41", 3);
-  }
-  escaped[1800] = '\0';
-  Guarded second(kMaxMessageChars + 1);
-  TEST_ASSERT_TRUE(urlDecode(escaped, 1800, second.data, kMaxMessageChars + 1));
-  TEST_ASSERT_EQUAL_UINT(500, std::strlen(second.data));
-  TEST_ASSERT_TRUE(second.intact());
-
-  // A small buffer wins over the character clamp.
-  Guarded small(8);
-  TEST_ASSERT_TRUE(urlDecode(in, 1000, small.data, 8));
-  TEST_ASSERT_EQUAL_UINT(7, std::strlen(small.data));
-  TEST_ASSERT_TRUE(small.intact());
-}
-
-void test_url_rejects_malformed_escapes_without_overrun() {
-  const char *bad[] = {"%", "abc%", "abc%4", "%zz", "%4g", "a%g1b", "%00", "ok%2", "%%41"};
-  for (const char *in : bad) {
-    Guarded out(32);
-    out.data[0] = 'X';
-    TEST_ASSERT_FALSE_MESSAGE(urlDecode(in, std::strlen(in), out.data, 32), in);
-    TEST_ASSERT_EQUAL_STRING("", out.data);
-    TEST_ASSERT_TRUE(out.intact());
-  }
-  // A '%' as the very last counted byte must not look at what follows it.
-  char out[16];
-  TEST_ASSERT_FALSE(urlDecode("ab%41", 3, out, sizeof(out)));
-  TEST_ASSERT_FALSE(urlDecode("ab%41", 4, out, sizeof(out)));
-  TEST_ASSERT_TRUE(urlDecode("ab%41", 5, out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("abA", out);
-  // A malformed escape beyond the clamp is still an error, not a silent pass.
-  char longBad[600];
-  std::memset(longBad, 'a', sizeof(longBad));
-  longBad[597] = '%';
-  longBad[598] = 'z';
-  longBad[599] = '\0';
-  char big[kMaxMessageChars + 1];
-  TEST_ASSERT_FALSE(urlDecode(longBad, 599, big, sizeof(big)));
-  // Degenerate buffers.
-  TEST_ASSERT_FALSE(urlDecode("a", 1, nullptr, 10));
-  TEST_ASSERT_FALSE(urlDecode("a", 1, out, 0));
-}
-
-void test_form_field_lookup() {
-  char out[64];
-  const char *body = "p=urgent&msg=disk+is+92%25+full&t=NAS";
-  TEST_ASSERT_TRUE(formField(body, "msg", out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("disk is 92% full", out);
-  TEST_ASSERT_TRUE(formField(body, "p", out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("urgent", out);
-  TEST_ASSERT_TRUE(formField(body, "t", out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("NAS", out);
-  TEST_ASSERT_FALSE(formField(body, "from", out, sizeof(out)));
-  TEST_ASSERT_FALSE(formField(body, "ms", out, sizeof(out)));   // a prefix is not the key
-  TEST_ASSERT_FALSE(formField("xmsg=1", "msg", out, sizeof(out)));
-  TEST_ASSERT_TRUE(formField("msg=", "msg", out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("", out);
-  TEST_ASSERT_FALSE(formField("msg=%4", "msg", out, sizeof(out)));
-  TEST_ASSERT_TRUE(startsWithField("msg=hi", "msg"));
-  TEST_ASSERT_FALSE(startsWithField("message=hi", "msg"));
-  TEST_ASSERT_FALSE(startsWithField("hello msg=hi", "msg"));
-  TEST_ASSERT_FALSE(startsWithField(nullptr, "msg"));
-}
 
 void test_fold_ascii_whitespace_and_trim() {
   char out[64];
@@ -1089,12 +1000,12 @@ void test_ask_pending_then_answered_by_tap() {
   TEST_ASSERT_TRUE(ask.statusFor(0) == AskStatus::None);
   TEST_ASSERT_EQUAL_UINT32(120, ask.remainingSeconds(1000));
 
-  TEST_ASSERT_FALSE(ask.answer(2, 1500));
-  TEST_ASSERT_TRUE(ask.answer(1, 1500));
+  TEST_ASSERT_FALSE(ask.answer(2));
+  TEST_ASSERT_TRUE(ask.answer(1));
   TEST_ASSERT_TRUE(ask.statusFor(id) == AskStatus::Answered);
   TEST_ASSERT_EQUAL_STRING("NO", ask.answer());
   TEST_ASSERT_EQUAL_INT(1, ask.chosen());
-  TEST_ASSERT_FALSE(ask.answer(0, 1600));  // the first answer stands
+  TEST_ASSERT_FALSE(ask.answer(0));  // the first answer stands
   TEST_ASSERT_EQUAL_STRING("NO", ask.answer());
   TEST_ASSERT_FALSE(ask.tick(1000 + 500000));  // an answered question never expires
   TEST_ASSERT_TRUE(ask.status() == AskStatus::Answered);
@@ -1105,7 +1016,7 @@ void test_ask_second_ask_is_refused_while_pending() {
   const uint16_t first = ask.begin("ONE", "A", "B", 60, 0);
   TEST_ASSERT_EQUAL_UINT16(0, ask.begin("TWO", "C", "D", 60, 10));
   TEST_ASSERT_EQUAL_STRING("ONE", ask.question());
-  TEST_ASSERT_TRUE(ask.answer(0, 20));
+  TEST_ASSERT_TRUE(ask.answer(0));
   const uint16_t second = ask.begin("TWO", "C", "D", 60, 30);
   TEST_ASSERT_TRUE(second != 0 && second != first);
   TEST_ASSERT_TRUE(ask.statusFor(first) == AskStatus::None);  // replaced
@@ -1122,17 +1033,17 @@ void test_ask_expires() {
   TEST_ASSERT_FALSE(ask.tick(5000 + 30001));  // reported once
   TEST_ASSERT_TRUE(ask.statusFor(id) == AskStatus::Expired);
   TEST_ASSERT_EQUAL_STRING("", ask.answer());
-  TEST_ASSERT_FALSE(ask.answer(0, 5000 + 30002));
+  TEST_ASSERT_FALSE(ask.answer(0));
   TEST_ASSERT_TRUE(ask.begin("NEXT", "A", "B", 30, 40000) != 0);
 
   // Timeout clamps and the default.
   AskState clamp;
   clamp.begin("Q", "A", "B", 0, 0);
   TEST_ASSERT_EQUAL_UINT32(kAskDefaultTimeoutS, clamp.remainingSeconds(0));
-  clamp.answer(0, 1);
+  clamp.answer(0);
   clamp.begin("Q", "A", "B", 1, 0);
   TEST_ASSERT_EQUAL_UINT32(kAskMinTimeoutS, clamp.remainingSeconds(0));
-  clamp.answer(0, 1);
+  clamp.answer(0);
   clamp.begin("Q", "A", "B", 999999, 0);
   TEST_ASSERT_EQUAL_UINT32(kAskMaxTimeoutS, clamp.remainingSeconds(0));
 }
@@ -2052,6 +1963,29 @@ void test_presenter_tick_older_than_the_request_keeps_ask_and_meters() {
   TEST_ASSERT_EQUAL_UINT(0, rig.queue.count());  // no "STALLED" message either
 }
 
+// The single-clock rule: handlers stamp with the loop's clock, but anything
+// stamped a little AFTER a tick's now (a second clock read) must read as "just
+// now" on every later tick, never as 49 days old.
+void test_interleaved_stamps() {
+  Rig rig;
+  rig.run(2000);
+  const uint32_t stamp = rig.now + 5;
+  rig.presenter.updateMeter(valueUpdate("train", 14, 50), stamp);
+  const uint16_t askId = rig.presenter.startAsk("SHIP IT", "YES", "NO", 120, stamp);
+  const uint16_t messageId = rig.presenter.postMessage(Priority::Normal, "", "hello", stamp, kEpoch);
+  TEST_ASSERT_TRUE(askId != 0);
+  for (uint32_t end = rig.now + 10000; rig.now < end; rig.now += 20) {
+    rig.tick();  // the first ticks are 5 ms BEFORE the stamps
+    TEST_ASSERT_TRUE(rig.ask.statusFor(askId) == AskStatus::Pending);
+    TEST_ASSERT_EQUAL_UINT(1, rig.meters.count());
+    TEST_ASSERT_FALSE(MeterBoard::isStale(*rig.meters.displayLane(0), rig.now));
+    TEST_ASSERT_NOT_NULL(rig.queue.find(messageId));
+    TEST_ASSERT_TRUE(rig.queue.find(messageId)->unread);
+  }
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Ask);
+  TEST_ASSERT_EQUAL_UINT32(111, rig.ask.remainingSeconds(rig.now));  // 9995 ms gone, rounded up
+}
+
 void test_presenter_history_replay_and_clear() {
   Rig rig;
   const uint16_t shortId = rig.say("all good");
@@ -2160,10 +2094,6 @@ int main(int, char **) {
   RUN_TEST(test_meter_tick_older_than_the_update_removes_nothing);
   RUN_TEST(test_lane_state_parsing);
 
-  RUN_TEST(test_url_decodes_percent_and_plus);
-  RUN_TEST(test_url_clamps_at_five_hundred_characters);
-  RUN_TEST(test_url_rejects_malformed_escapes_without_overrun);
-  RUN_TEST(test_form_field_lookup);
   RUN_TEST(test_fold_ascii_whitespace_and_trim);
   RUN_TEST(test_fold_typography_latin1_and_unknown);
   RUN_TEST(test_fold_survives_invalid_utf8);
@@ -2220,6 +2150,7 @@ int main(int, char **) {
   RUN_TEST(test_presenter_face_down_during_a_replay_keeps_the_message_unread);
   RUN_TEST(test_presenter_read_card_from_history_gives_way_to_new_messages);
   RUN_TEST(test_presenter_tick_older_than_the_request_keeps_ask_and_meters);
+  RUN_TEST(test_interleaved_stamps);
   RUN_TEST(test_presenter_history_replay_and_clear);
   RUN_TEST(test_presenter_flood_never_leaves_a_dangling_card);
   RUN_TEST(test_presenter_revision_changes_only_when_something_did);

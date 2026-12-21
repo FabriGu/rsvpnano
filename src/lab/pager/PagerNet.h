@@ -25,7 +25,7 @@ class PagerNet {
   // owns it until stop().
   bool connect(const String &ssid, const String &password, const net::WifiProgress &progress);
 
-  // Every loop: reconnect state machine, then server.handleClient(). No delays
+  // Every loop, with the loop's one clock: reconnect state machine, then server.handleClient(). No delays
   // of its own, but the pinned WebServer reads a whole request before it
   // returns: a client that stalls mid-request holds the loop for up to 5 s
   // (docs/lab/pager.md, "Known limits").
@@ -34,9 +34,7 @@ class PagerNet {
   // Idempotent: server, mDNS and radio off.
   void stop(WebServer &server);
 
-  bool started() const { return started_; }
   bool online() const { return started_ && timer_.connected(); }
-  bool serverUp() const { return serverUp_; }
   bool mdnsUp() const { return mdnsUp_; }
   // The last address the bar had ("" until the first connection).
   const String &ip() const { return ip_; }
@@ -53,6 +51,7 @@ class PagerNet {
   String password_;
   String ip_;
   bool started_ = false;
+  bool timerPrimed_ = false;  // the first update() starts the reconnect clock
   bool serverUp_ = false;
   bool mdnsUp_ = false;
 };

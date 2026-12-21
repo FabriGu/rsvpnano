@@ -35,13 +35,18 @@ class AskState {
   uint32_t remainingSeconds(uint32_t nowMs) const;
 
   // A tap on one half. False when nothing is pending or side is not 0 or 1.
-  bool answer(int side, uint32_t nowMs);
+  bool answer(int side);
   // Feed the gravity component along the bar (positive = the right-hand end is
   // low). Answers with the low side once the tilt has been held beyond
   // kTiltAnswerG for kTiltAnswerHoldMs, but only after the bar has been level
   // since the question appeared, so a question that arrives while the bar is
   // already leaning answers nothing. Returns true on the sample that answers.
   bool feedTilt(float longAxisG, uint32_t nowMs);
+  // The bar has been level since the question appeared, so a tilt counts.
+  bool tiltArmed() const { return tiltArmed_; }
+  // The side a tilt hold is building toward: 0 (A, left end low), 1 (B, right
+  // end low) or -1 (no hold).
+  int tiltSide() const { return tiltSide_; }
   // Forgets "has been level": the bar must be level again before a tilt counts.
   void disarmTilt();
   // Returns true on the call that expires the question.

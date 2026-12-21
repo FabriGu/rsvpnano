@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Arduino.h>
-
 #include "lab/core/NoteSequencer.h"
 #include "lab/hal/LabSound.h"
 #include "lab/pager/core/Presenter.h"

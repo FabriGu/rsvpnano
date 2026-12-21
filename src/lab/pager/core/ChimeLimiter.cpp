@@ -1,5 +1,7 @@
 #include "lab/pager/core/ChimeLimiter.h"
 
+#include "lab/pager/core/Elapsed.h"
+
 namespace lab::pager {
 
 void ChimeLimiter::reset() { *this = ChimeLimiter{}; }
@@ -7,7 +9,7 @@ void ChimeLimiter::reset() { *this = ChimeLimiter{}; }
 ChimeDecision ChimeLimiter::onMessage(bool urgent, uint32_t nowMs) {
   ChimeDecision decision;
   if (urgent) {
-    if (!hasUrgentChimed_ || nowMs - lastUrgentChimeMs_ >= kUrgentChimeMinGapMs) {
+    if (!hasUrgentChimed_ || elapsedMs(nowMs, lastUrgentChimeMs_) >= kUrgentChimeMinGapMs) {
       decision.chime = true;
       hasUrgentChimed_ = true;
       lastUrgentChimeMs_ = nowMs;
@@ -21,7 +23,7 @@ ChimeDecision ChimeLimiter::onMessage(bool urgent, uint32_t nowMs) {
   // inside the window, this message completes (or continues) a burst.
   if (arrivalCount_ >= kBurstCount - 1) {
     const size_t firstOfBurst = (arrivalHead_ + 1) % kBurstCount;
-    decision.burst = nowMs - arrivals_[firstOfBurst] <= kBurstWindowMs;
+    decision.burst = elapsedMs(nowMs, arrivals_[firstOfBurst]) <= kBurstWindowMs;
   }
   arrivals_[arrivalHead_] = nowMs;
   arrivalHead_ = (arrivalHead_ + 1) % kBurstCount;
@@ -29,7 +31,7 @@ ChimeDecision ChimeLimiter::onMessage(bool urgent, uint32_t nowMs) {
     ++arrivalCount_;
   }
 
-  if (!hasChimed_ || nowMs - lastChimeMs_ >= kChimeMinGapMs) {
+  if (!hasChimed_ || elapsedMs(nowMs, lastChimeMs_) >= kChimeMinGapMs) {
     decision.chime = true;
     hasChimed_ = true;
     lastChimeMs_ = nowMs;

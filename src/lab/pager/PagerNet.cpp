@@ -14,9 +14,10 @@ bool PagerNet::connect(const String &ssid, const String &password,
   mdnsUp_ = false;
   ip_ = "";
   const bool connected = net::connectStation(ssid, password, progress);
-  // Start "down" either way: the first update() then sees the link (if there
-  // is one) come up and starts the services in one place.
-  timer_.reset(false, millis());
+  // Start "down" either way: the first update() primes the timer with its own
+  // clock, then sees the link (if there is one) come up and starts the
+  // services in one place.
+  timerPrimed_ = false;
   if (!connected) {
     Serial.printf("[pager-net] could not join %s\n", ssid.c_str());
   }
@@ -49,6 +50,10 @@ void PagerNet::bringUpServices(WebServer &server) {
 void PagerNet::update(WebServer &server, uint32_t nowMs) {
   if (!started_) {
     return;
+  }
+  if (!timerPrimed_) {
+    timer_.reset(false, nowMs);
+    timerPrimed_ = true;
   }
   switch (timer_.step(WiFi.status() == WL_CONNECTED, nowMs)) {
     case ReconnectTimer::Action::Retry:
