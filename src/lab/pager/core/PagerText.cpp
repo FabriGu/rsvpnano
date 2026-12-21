@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "lab/pager/core/WordPacer.h"
+
 namespace lab::pager {
 
 namespace {
@@ -252,11 +254,146 @@ int tinyTextWidth(size_t chars, int scale) {
   return static_cast<int>(chars) * kTinyGlyphAdvance * scale - scale;
 }
 
-int tinyScaleToFit(size_t chars, int maxWidthPx, int maxHeightPx) {
-  for (int scale = kTinyScaleMax; scale >= kTinyScaleMin; --scale) {
+int tinyScaleToFit(size_t chars, int maxWidthPx, int maxHeightPx, int minScale, int maxScale) {
+  for (int scale = maxScale; scale >= minScale && scale > 0; --scale) {
     if (tinyTextWidth(chars, scale) <= maxWidthPx && kTinyGlyphHeight * scale <= maxHeightPx) {
       return scale;
     }
+  }
+  return 0;
+}
+
+size_t tinyCharsPerLine(int maxWidthPx, int scale) {
+  if (scale <= 0 || maxWidthPx <= 0) {
+    return 0;
+  }
+  // n glyphs take n * 6s - s px (no gap after the last one).
+  return static_cast<size_t>((maxWidthPx + scale) / (kTinyGlyphAdvance * scale));
+}
+
+namespace {
+
+// Two lines of tiny text at `scale`, a gap of one glyph pixel between them.
+bool twoLinesFitHeight(int scale) {
+  return 2 * kTinyGlyphHeight * scale + scale <= kBodyHeightPx;
+}
+
+// Fills one line with whole words from text[start]; returns the characters
+// used and advances `next` to the first character not shown. A first word
+// longer than the line is cut to the line and counts as shown.
+size_t fillLine(const char *text, size_t start, size_t maxChars, size_t &next, size_t &words) {
+  size_t length = 0;
+  size_t cursor = start;
+  while (text[cursor] == ' ') {
+    ++cursor;
+  }
+  next = cursor;
+  while (text[cursor] != '\0') {
+    size_t end = cursor;
+    while (text[end] != '\0' && text[end] != ' ') {
+      ++end;
+    }
+    const size_t word = end - cursor;
+    const size_t needed = (length > 0 ? 1 : 0) + word;
+    if (length + needed > maxChars) {
+      if (length == 0) {
+        length = maxChars;  // one word wider than the line: cut it
+        ++words;
+        next = end;
+      }
+      break;
+    }
+    length += needed;
+    ++words;
+    next = end;
+    cursor = end;
+    while (text[cursor] == ' ') {
+      ++cursor;
+    }
+  }
+  return length;
+}
+
+bool isWordByte(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+         (c >= 0xC0 && c != 0xD7 && c != 0xF7);
+}
+
+}  // namespace
+
+CardLayout cardLayout(const char *text) {
+  CardLayout layout;
+  const size_t length = text == nullptr ? 0 : std::strlen(text);
+  const size_t words = countWords(text);
+  if (length == 0) {
+    layout.scale = kTinyScaleMax;
+    layout.whole = true;
+    return layout;
+  }
+  const int oneLine = tinyScaleToFit(length, kLargeTextMaxWidthPx, kBodyHeightPx,
+                                     kCardOneLineMinScale, kTinyScaleMax);
+  if (oneLine > 0) {
+    layout.scale = oneLine;
+    layout.line1Len = length;
+    layout.wordsShown = words;
+    layout.whole = true;
+    return layout;
+  }
+  for (int scale = kCardTwoLineMaxScale; scale >= kCardTwoLineMinScale; --scale) {
+    const size_t perLine = tinyCharsPerLine(kLargeTextMaxWidthPx, scale);
+    const size_t first = twoLineBreak(text, perLine);
+    if (twoLinesFitHeight(scale) && first < length && text[first] == ' ' &&
+        length - first - 1 <= perLine) {
+      layout.scale = scale;
+      layout.line1Len = first;
+      layout.line2Start = first + 1;
+      layout.line2Len = length - first - 1;
+      layout.wordsShown = words;
+      layout.whole = true;
+      return layout;
+    }
+  }
+  const size_t perLine = tinyCharsPerLine(kLargeTextMaxWidthPx, kCardTwoLineMinScale);
+  layout.scale = kCardTwoLineMinScale;
+  size_t next = 0;
+  layout.line1Len = fillLine(text, 0, perLine, next, layout.wordsShown);
+  layout.line2Start = next;
+  while (text[layout.line2Start] == ' ') {
+    ++layout.line2Start;
+  }
+  layout.line2Len = fillLine(text, layout.line2Start, perLine, next, layout.wordsShown);
+  // Not whole: had both lines held everything, step 2 would have found that
+  // break already (a greedy break is one twoLineBreak also accepts).
+  layout.whole = false;
+  return layout;
+}
+
+bool isStaticMessage(const char *text) { return cardLayout(text).whole; }
+
+size_t orpIndex(const char *word) {
+  if (word == nullptr) {
+    return 0;
+  }
+  size_t count = 0;
+  for (const char *c = word; *c != '\0'; ++c) {
+    count += isWordByte(static_cast<unsigned char>(*c)) ? 1 : 0;
+  }
+  if (count == 0) {
+    return 0;
+  }
+  size_t ordinal = count <= 1 ? 0 : count <= 5 ? 1 : count <= 9 ? 2 : count <= 13 ? 3 : 4;
+  if (ordinal > count - 1) {
+    ordinal = count - 1;
+  }
+  size_t seen = 0;
+  for (size_t i = 0; word[i] != '\0'; ++i) {
+    if (!isWordByte(static_cast<unsigned char>(word[i]))) {
+      continue;
+    }
+    if (seen == ordinal) {
+      return i;
+    }
+    ++seen;
   }
   return 0;
 }

@@ -242,8 +242,11 @@ void idle(DisplayManager &display, const IdleModel &model) {
 void card(DisplayManager &display, const Message &message, const CardModel &model) {
   const int width = display.canvasWidth();
   const int height = display.canvasHeight();
-  char headline[kHeadlineBufferSize];
-  cardHeadline(message.text, headline, sizeof(headline));
+  char headline[kMaxMessageChars + 1];
+  const CardLayout layout = cardLayout(message.text);
+  std::snprintf(headline, sizeof(headline), "%.*s%s%.*s", static_cast<int>(layout.line1Len),
+                message.text, layout.line2Len > 0 ? " " : "", static_cast<int>(layout.line2Len),
+                message.text + layout.line2Start);
 
   // Serif glyphs are anti-aliased against the theme background, so a serif
   // headline cannot sit on the focus colour: it gets inverted bands instead
@@ -439,18 +442,6 @@ void ask(DisplayManager &display, const AskState &askState, uint32_t nowMs, int 
 
   const char *hint = flashSide >= 0 ? "ANSWER SENT" : "TAP A SIDE, OR TILT THAT END DOWN AND HOLD";
   textCentered(display, hint, width / 2, kFooterY, dim, kSmallScale);
-  display.canvasFlush();
-}
-
-void calibrate(DisplayManager &display, bool flatNow) {
-  display.canvasClear();
-  display.canvasTinyTextCentered("LAY ME FLAT, SCREEN UP, AND TAP", 34, display.themeWord(), 3);
-  display.canvasTinyTextCentered("ONCE, SO FACE-DOWN CAN MEAN DO NOT DISTURB", 76, display.themeDim(),
-                                 kSmallScale);
-  display.canvasTinyTextCentered(flatNow ? "FLAT - TAP NOW" : "NOT FLAT YET", 108,
-                                 flatNow ? display.themeWord() : display.themeFocus(), kSmallScale);
-  display.canvasTinyTextCentered("NO TAP: SKIPPED FOR NOW, ASKED AGAIN NEXT TIME", 140,
-                                 display.themeDim(), kSmallScale);
   display.canvasFlush();
 }
 

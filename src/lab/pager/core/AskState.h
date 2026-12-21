@@ -47,6 +47,9 @@ class AskState {
   // The side a tilt hold is building toward: 0 (A, left end low), 1 (B, right
   // end low) or -1 (no hold).
   int tiltSide() const { return tiltSide_; }
+  // How far the current tilt hold is toward answering: 0..1 of
+  // kTiltAnswerHoldMs (0 with no hold).
+  float tiltProgress(uint32_t nowMs) const;
   // Forgets "has been level": the bar must be level again before a tilt counts.
   void disarmTilt();
   // Returns true on the call that expires the question.

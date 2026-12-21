@@ -24,7 +24,6 @@
 #include "lab/hal/MotionSensor.h"
 #include "lab/hal/WallClock.h"
 #include "lab/pager/PagerApi.h"
-#include "lab/pager/PagerCues.h"
 #include "lab/pager/PagerLog.h"
 #include "lab/pager/PagerNet.h"
 #include "lab/pager/PagerScreens.h"
@@ -53,7 +52,6 @@ bool gRoutesRegistered = false;
 
 enum class Stage : uint8_t {
   Leaving,    // a notice explaining why, then requestExit()
-  Calibrate,  // "LAY ME FLAT, SCREEN UP, AND TAP"
   Live,
   History,    // the list menu
 };
@@ -156,10 +154,6 @@ class PagerMode final : public Mode {
     lastOnline_ = false;
     forceRender_ = true;
     imuWatchdog_.reset(imuPresent_, startMs);
-    if (gSession.imuOk && !gSession.flip.calibrated()) {
-      stage_ = Stage::Calibrate;
-      stageStartMs_ = startMs;
-    }
     Serial.printf("[pager] entered imu=%d zsign=%d speaker=%d log=%s key=%s\n", gSession.imuOk,
                   static_cast<int>(gSession.flip.zSign()), gSession.speakerOk, log::statusText(),
                   gSession.accessKey[0] != '\0' ? "required" : "none");
@@ -201,9 +195,12 @@ class PagerMode final : public Mode {
     pollMotion(host, nowMs);
     presenter.tick(nowMs, lab::clock::epochUtc(), host.readerWpm());
 
-    Cue cue = Cue::None;
+    core::Cue cue;
     while (presenter.takeCue(cue)) {
-      playCue(cue);
+      if (cue == core::Cue::Tick || cue == core::Cue::Confirm) {
+        lab::sound::clear();  // feedback beats whatever is still sounding
+      }
+      lab::sound::cue(cue);
     }
     // One line per loop: an SD append can take tens of milliseconds.
     if (Message *unlogged = gSession.queue.nextUnlogged()) {
@@ -225,17 +222,9 @@ class PagerMode final : public Mode {
       lastOnline_ = gNet.online();
       forceRender_ = true;  // the address / "OFFLINE" must not wait for the next tick
     }
-    if (presenter.takeHistoryRequest() && stage_ == Stage::Live) {
-      openHistory(host, nowMs);
-    }
     if (stage_ == Stage::History &&
         (view == View::Ask || view == View::Dark || presenter.cardUrgent() ||
          elapsedMs(nowMs, stageStartMs_) >= kHistoryIdleCloseMs)) {
-      closeStage(nowMs);
-    }
-    if (stage_ == Stage::Calibrate &&
-        (view != View::Idle || gSession.flip.calibrated() ||
-         elapsedMs(nowMs, stageStartMs_) >= kCalibratePromptMs)) {
       closeStage(nowMs);
     }
 
@@ -281,12 +270,6 @@ class PagerMode final : public Mode {
       return;
     }
     const core::TouchGesture gesture = tracker_.release(event.x, event.y, nowMs);
-    if (stage_ == Stage::Calibrate) {
-      if (core::isDeliberateTap(gesture)) {
-        calibrateZ(host, nowMs);
-      }
-      return;
-    }
     const View view = presenter.view();
     if (gesture.isTap) {
       presenter.onTap(event.x, nowMs);
@@ -306,10 +289,6 @@ class PagerMode final : public Mode {
         return;
       case Stage::History:
         menu_.render(display);
-        return;
-      case Stage::Calibrate:
-        screens::calibrate(display, gSession.haveSample &&
-                                        FlipDetector::signFromFlat(gSession.lastSample.az) != 0);
         return;
       case Stage::Live:
       default:
@@ -391,6 +370,10 @@ class PagerMode final : public Mode {
     }
     gSession.lastSample = sample;
     gSession.haveSample = true;
+    const bool raised = gSession.raise.feed(sample.ax, sample.ay, sample.az, sample.tMs);
+    if (!gSession.flip.calibrated()) {
+      learnZ(host, gSession.flip.learn(sample.az, gSession.raise.lastHighPassG(), sample.tMs));
+    }
     switch (gSession.flip.feed(sample.az, sample.tMs)) {
       case FlipDetector::Event::FaceDown:
         presenter.setFaceDown(true, nowMs);
@@ -402,17 +385,16 @@ class PagerMode final : public Mode {
       default:
         break;
     }
-    if (gSession.raise.feed(sample.ax, sample.ay, sample.az, sample.tMs)) {
+    if (raised) {
       presenter.onRaise(nowMs);
     }
     gSession.lastLongAxisG = longAxisG(sample, host.orientation(), xFlip_);
     presenter.onTilt(gSession.lastLongAxisG, nowMs);
   }
 
-  void calibrateZ(Host &host, uint32_t nowMs) {
-    const int8_t sign = gSession.haveSample ? FlipDetector::signFromFlat(gSession.lastSample.az) : 0;
+  // Silent learning: the bar lay flat and still for kZLearnMs, screen up.
+  void learnZ(Host &host, int8_t sign) {
     if (sign == 0) {
-      forceRender_ = true;  // the screen says "NOT FLAT YET"
       return;
     }
     if (host.prefs().putChar(kPrefZSign, sign) == 0) {
@@ -420,7 +402,7 @@ class PagerMode final : public Mode {
     }
     gSession.flip.configure(sign);
     Serial.printf("[pager] z sign learned: %d\n", static_cast<int>(sign));
-    closeStage(nowMs);
+    forceRender_ = true;  // the idle footer stops asking
   }
 
   // One brightness call per transition, never per frame.
@@ -481,7 +463,7 @@ class PagerMode final : public Mode {
       lastRevision_ = presenter.revision();  // nothing to draw: the backlight is off / the list is up
       return;
     }
-    const uint32_t phase = stage_ == Stage::Calibrate ? nowMs / kSlowRedrawMs : animationPhase(view, nowMs);
+    const uint32_t phase = animationPhase(view, nowMs);
     const bool wordChanged = view == View::Replay && phase != lastPhase_;
     if (!forceRender_ && presenter.revision() == lastRevision_ && phase == lastPhase_) {
       return;

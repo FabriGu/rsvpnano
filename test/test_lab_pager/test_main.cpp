@@ -57,26 +57,26 @@ struct Rig {
   uint32_t now = 1000;
   int chimes = 0;
   int urgents = 0;
-  int softs = 0;
+  int ticks = 0;
+  int confirms = 0;
+  int successes = 0;
+  int errors = 0;
   int dones = 0;
-  int fails = 0;
-  int askPrompts = 0;
-  int askAnswers = 0;
 
   Rig() { presenter.reset(now); }
 
   void drainCues() {
-    Cue cue;
+    lab::core::Cue cue;
     while (presenter.takeCue(cue)) {
       switch (cue) {
-        case Cue::Chime: ++chimes; break;
-        case Cue::Urgent: ++urgents; break;
-        case Cue::Soft: ++softs; break;
-        case Cue::MeterDone: ++dones; break;
-        case Cue::MeterFailed: ++fails; break;
-        case Cue::AskPrompt: ++askPrompts; break;
-        case Cue::AskAnswered: ++askAnswers; break;
-        default: break;
+        case lab::core::Cue::Chime: ++chimes; break;
+        case lab::core::Cue::Urgent: ++urgents; break;
+        case lab::core::Cue::Tick: ++ticks; break;
+        case lab::core::Cue::Confirm: ++confirms; break;
+        case lab::core::Cue::Success: ++successes; break;
+        case lab::core::Cue::Error: ++errors; break;
+        case lab::core::Cue::Done: ++dones; break;
+        default: TEST_FAIL_MESSAGE("a cue outside the Pager's palette"); break;
       }
     }
   }
@@ -100,6 +100,11 @@ struct Rig {
   void tap(int x = 100) {
     presenter.onTap(x, now);
     tick();
+  }
+  MeterResult meter(const MeterUpdate &update) {
+    const MeterResult result = presenter.updateMeter(update, now, kEpoch + now / 1000);
+    tick();
+    return result;
   }
 };
 
@@ -132,6 +137,16 @@ MeterUpdate removeUpdate(const char *id) {
 
 void setUp() {}
 void tearDown() {}
+
+bool hasLane(const MeterBoard &board, const char *id) {
+  for (size_t i = 0; i < kMaxMeters; ++i) {
+    const Lane *lane = board.displayLane(i);
+    if (lane != nullptr && std::strcmp(lane->id, id) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // ---------------------------------------------------------------------------
 // MessageQueue
@@ -396,36 +411,25 @@ void test_meter_remove_with_v_minus_one() {
 
 void test_meter_eviction_prefers_least_recent_finished() {
   MeterBoard board;
-  board.update(valueUpdate("a", 1, 10), 1000);
-  board.update(valueUpdate("b", 1, 10), 2000);
-  board.update(valueUpdate("c", 1, 10), 3000);
-  TEST_ASSERT_EQUAL_UINT(kMaxMeters, board.count());
-  board.update(stateUpdate("c", LaneState::Done), 4000);    // finished, most recent
-  board.update(stateUpdate("b", LaneState::Failed), 5000);  // finished, later still
-  board.update(valueUpdate("a", 2, 10), 6000);              // running
-
-  // A fourth lane evicts the finished lane that was updated longest ago: c.
-  TEST_ASSERT_TRUE(board.update(valueUpdate("d", 1, 10), 7000).outcome == MeterOutcome::Created);
-  TEST_ASSERT_EQUAL_UINT(kMaxMeters, board.count());
-  bool hasA = false, hasB = false, hasC = false, hasD = false;
+  const char *ids[] = {"a", "b", "c", "d", "e"};
   for (size_t i = 0; i < kMaxMeters; ++i) {
-    const Lane *lane = board.displayLane(i);
-    hasA = hasA || std::strcmp(lane->id, "a") == 0;
-    hasB = hasB || std::strcmp(lane->id, "b") == 0;
-    hasC = hasC || std::strcmp(lane->id, "c") == 0;
-    hasD = hasD || std::strcmp(lane->id, "d") == 0;
+    board.update(valueUpdate(ids[i], 1, 10), 1000 + static_cast<uint32_t>(i) * 1000);
   }
-  TEST_ASSERT_TRUE(hasA && hasB && hasD);
-  TEST_ASSERT_FALSE(hasC);
+  TEST_ASSERT_EQUAL_UINT(kMaxMeters, board.count());
+  board.update(stateUpdate("c", LaneState::Done), 7000);  // finished
+  board.update(stateUpdate("d", LaneState::Done), 8000);  // finished, later
+  board.update(valueUpdate("a", 2, 10), 9000);             // running, recent
 
-  // Next: b (the remaining finished lane), even though a is older.
-  board.update(valueUpdate("e", 1, 10), 8000);
-  TEST_ASSERT_EQUAL_STRING("a", board.displayLane(0)->id);
-  // With nothing finished, the least recently updated lane goes: a (6000).
-  board.update(valueUpdate("f", 1, 10), 9000);
-  for (size_t i = 0; i < kMaxMeters; ++i) {
-    TEST_ASSERT_TRUE(std::strcmp(board.displayLane(i)->id, "a") != 0);
-  }
+  // A new lane evicts the Done lane updated longest ago: c, then d.
+  TEST_ASSERT_TRUE(board.update(valueUpdate("f", 1, 10), 10000).outcome == MeterOutcome::Created);
+  TEST_ASSERT_FALSE(hasLane(board, "c"));
+  TEST_ASSERT_TRUE(hasLane(board, "d"));
+  board.update(valueUpdate("g", 1, 10), 11000);
+  TEST_ASSERT_FALSE(hasLane(board, "d"));
+  // No Done lane left: the least recently updated Running lane goes (b, 2000).
+  board.update(valueUpdate("h", 1, 10), 12000);
+  TEST_ASSERT_FALSE(hasLane(board, "b"));
+  TEST_ASSERT_TRUE(hasLane(board, "a") && hasLane(board, "e") && hasLane(board, "h"));
   TEST_ASSERT_EQUAL_UINT(kMaxMeters, board.count());
 }
 
@@ -533,11 +537,11 @@ void test_meter_indeterminate_lane_keeps_elapsed_time() {
   TEST_ASSERT_EQUAL_UINT32(12 * 60, MeterBoard::elapsedSeconds(*lane, 12u * 60000u));
   char status[40];
   MeterBoard::formatStatus(*lane, 12u * 60000u, status, sizeof(status));
-  TEST_ASSERT_EQUAL_STRING("RUNNING 12M", status);
+  TEST_ASSERT_EQUAL_STRING("RUNNING 12:00", status);  // M:SS under an hour
 
   board.update(stateUpdate("deploy", LaneState::Waiting), 12u * 60000u);
   MeterBoard::formatStatus(*board.displayLane(0), 13u * 60000u, status, sizeof(status));
-  TEST_ASSERT_EQUAL_STRING("WAITING 13M", status);
+  TEST_ASSERT_EQUAL_STRING("WAITING 13:00", status);
 }
 
 void test_meter_stale_then_exactly_one_stall_alert() {
@@ -625,7 +629,7 @@ void test_meter_state_lane_with_a_heartbeat_never_stalls() {
   TEST_ASSERT_EQUAL_UINT(1, board.count());
   char status[40];
   MeterBoard::formatStatus(*board.displayLane(0), twoHoursMs - 60000u, status, sizeof(status));
-  TEST_ASSERT_EQUAL_STRING("RUNNING 1H 59M", status);  // the heartbeat does not restart the clock
+  TEST_ASSERT_EQUAL_STRING("RUNNING 1H", status);  // the heartbeat does not restart the clock
   TEST_ASSERT_TRUE(board.update(stateUpdate("train", LaneState::Done), twoHoursMs).event ==
                    MeterEvent::Done);
   MeterBoard::formatStatus(*board.displayLane(0), twoHoursMs + 5000u, status, sizeof(status));
@@ -778,16 +782,21 @@ void test_tiny_set_and_scale() {
 
   TEST_ASSERT_EQUAL_INT(5 * 6 * 18 - 18, tinyTextWidth(5, 18));
   TEST_ASSERT_EQUAL_INT(0, tinyTextWidth(0, 18));
-  // Largest scale from 18 down to 4 that fits 620 px.
-  TEST_ASSERT_EQUAL_INT(18, tinyScaleToFit(5, kLargeTextMaxWidthPx, 172));   // 522 px
-  TEST_ASSERT_EQUAL_INT(17, tinyScaleToFit(6, kLargeTextMaxWidthPx, 172));   // 18 would be 630
-  TEST_ASSERT_EQUAL_INT(4, tinyScaleToFit(26, kLargeTextMaxWidthPx, 172));   // 620 px exactly
-  TEST_ASSERT_EQUAL_INT(0, tinyScaleToFit(27, kLargeTextMaxWidthPx, 172));
-  TEST_ASSERT_EQUAL_INT(4, tinyScaleToFit(kMaxTokenChars, kLargeTextMaxWidthPx, 172));
-  // Height can be the limit too.
+  // Largest scale from 17 down to 4 that fits the 616 px body.
+  TEST_ASSERT_EQUAL_INT(17, kTinyScaleMax);
+  TEST_ASSERT_EQUAL_INT(616, kLargeTextMaxWidthPx);
+  TEST_ASSERT_EQUAL_INT(17, tinyScaleToFit(6, kLargeTextMaxWidthPx, kBodyHeightPx));  // 595 px
+  TEST_ASSERT_EQUAL_INT(15, tinyScaleToFit(7, kLargeTextMaxWidthPx, kBodyHeightPx));  // 615 px
+  TEST_ASSERT_EQUAL_INT(4, tinyScaleToFit(25, kLargeTextMaxWidthPx, kBodyHeightPx));  // 596 px
+  TEST_ASSERT_EQUAL_INT(0, tinyScaleToFit(26, kLargeTextMaxWidthPx, kBodyHeightPx));  // 620 px
+  TEST_ASSERT_EQUAL_INT(4, tinyScaleToFit(kMaxTokenChars, kLargeTextMaxWidthPx, kBodyHeightPx));
+  // Height can be the limit too, and the range can be narrowed.
   TEST_ASSERT_EQUAL_INT(10, tinyScaleToFit(2, kLargeTextMaxWidthPx, 70));
   TEST_ASSERT_EQUAL_INT(0, tinyScaleToFit(2, kLargeTextMaxWidthPx, 20));
-  for (size_t chars = 1; chars <= 26; ++chars) {
+  TEST_ASSERT_EQUAL_INT(0, tinyScaleToFit(25, kLargeTextMaxWidthPx, kBodyHeightPx, 5, 17));
+  TEST_ASSERT_EQUAL_INT(17, tinyCharsPerLine(kLargeTextMaxWidthPx, 6));
+  TEST_ASSERT_EQUAL_INT(13, tinyCharsPerLine(kLargeTextMaxWidthPx, 8));
+  for (size_t chars = 1; chars <= 25; ++chars) {
     const int scale = tinyScaleToFit(chars, kLargeTextMaxWidthPx, 172);
     TEST_ASSERT_TRUE(scale >= kTinyScaleMin && scale <= kTinyScaleMax);
     TEST_ASSERT_TRUE(tinyTextWidth(chars, scale) <= kLargeTextMaxWidthPx);
@@ -894,12 +903,52 @@ void test_words_split_on_whitespace() {
   TEST_ASSERT_FALSE(wordAt(nullptr, 0, word, sizeof(word)));
 }
 
-void test_words_static_for_three_or_fewer() {
-  TEST_ASSERT_EQUAL_UINT(3, kStaticWords);
-  TEST_ASSERT_TRUE(isStaticMessage("ok"));
-  TEST_ASSERT_TRUE(isStaticMessage("build is green"));
-  TEST_ASSERT_FALSE(isStaticMessage("the build is green"));
-  TEST_ASSERT_TRUE(isStaticMessage(""));
+void test_card_layout_one_two_partial() {
+  // 1. One line, the largest scale that fits: 14 characters fit at 7.
+  CardLayout layout = cardLayout("build is green");
+  TEST_ASSERT_TRUE(layout.whole);
+  TEST_ASSERT_EQUAL_INT(7, layout.scale);
+  TEST_ASSERT_EQUAL_UINT(14, layout.line1Len);
+  TEST_ASSERT_EQUAL_UINT(0, layout.line2Len);
+  TEST_ASSERT_EQUAL_INT(17, cardLayout("OK").scale);
+  TEST_ASSERT_EQUAL_INT(17, cardLayout("5 NEW").scale);
+  // 17 characters is the most one line holds (at 6).
+  TEST_ASSERT_EQUAL_INT(6, cardLayout("ABCDEFGHIJKLMNOPQ").scale);
+  TEST_ASSERT_EQUAL_UINT(0, cardLayout("ABCDEFGHIJKLMNOPQ").line2Len);
+
+  // 2. Two lines at 8, 7, then 6, broken at a space.
+  layout = cardLayout("deploy finished ok");  // 18: too long for one line
+  TEST_ASSERT_TRUE(layout.whole);
+  TEST_ASSERT_EQUAL_INT(8, layout.scale);
+  TEST_ASSERT_EQUAL_UINT(6, layout.line1Len);   // "deploy"
+  TEST_ASSERT_EQUAL_UINT(7, layout.line2Start);
+  TEST_ASSERT_EQUAL_UINT(11, layout.line2Len);  // "finished ok"
+  layout = cardLayout("first normal one here please");  // 28: only 17 + 17 holds it
+  TEST_ASSERT_TRUE(layout.whole);
+  TEST_ASSERT_EQUAL_INT(6, layout.scale);
+  TEST_ASSERT_EQUAL_UINT(5, layout.wordsShown);
+  TEST_ASSERT_TRUE(layout.line1Len <= 17 && layout.line2Len <= 17);
+  TEST_ASSERT_TRUE(isStaticMessage("first normal one here please"));
+
+  // 3. Too long for two lines: as many whole words as fit, at 6.
+  const char *longText = "the nightly build finished without errors";
+  layout = cardLayout(longText);
+  TEST_ASSERT_FALSE(layout.whole);
+  TEST_ASSERT_EQUAL_INT(6, layout.scale);
+  TEST_ASSERT_EQUAL_UINT(17, layout.line1Len);  // "the nightly build"
+  TEST_ASSERT_EQUAL_UINT(18, layout.line2Start);
+  TEST_ASSERT_EQUAL_UINT(16, layout.line2Len);  // "finished without"
+  TEST_ASSERT_EQUAL_UINT(5, layout.wordsShown);  // "errors" is the one more word
+  TEST_ASSERT_FALSE(isStaticMessage(longText));
+
+  // A word wider than a line is cut and counts as shown.
+  layout = cardLayout("https://example.com/a/very/long/path is down");
+  TEST_ASSERT_FALSE(layout.whole);
+  TEST_ASSERT_EQUAL_UINT(17, layout.line1Len);
+  TEST_ASSERT_TRUE(layout.wordsShown >= 2);
+  // Empty is trivially whole.
+  TEST_ASSERT_TRUE(cardLayout("").whole);
+  TEST_ASSERT_TRUE(isStaticMessage(nullptr));
 }
 
 void test_words_long_tokens_are_ellipsized_at_twenty_four() {
@@ -930,8 +979,8 @@ void test_words_long_tokens_are_ellipsized_at_twenty_four() {
   TEST_ASSERT_EQUAL_UINT(24, std::strlen(word));
 }
 
-void test_first_words_and_card_headline() {
-  char out[kHeadlineBufferSize];
+void test_first_words() {
+  char out[80];
   TEST_ASSERT_EQUAL_UINT(3, firstWords("  the build   is green now", 3, out, sizeof(out)));
   TEST_ASSERT_EQUAL_STRING("the build is", out);
   TEST_ASSERT_EQUAL_UINT(2, firstWords("only two", 3, out, sizeof(out)));
@@ -944,16 +993,6 @@ void test_first_words_and_card_headline() {
   TEST_ASSERT_EQUAL_STRING("abc defg", small.data);  // the third word did not fit whole
   TEST_ASSERT_TRUE(small.intact());
 
-  // Headline: as many of the first three words as fit 620 px at the smallest scale.
-  TEST_ASSERT_EQUAL_UINT(3, cardHeadline("ship it now please", out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("ship it now", out);
-  TEST_ASSERT_EQUAL_UINT(2, cardHeadline("deployment successfully completed today", out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("deployment successfully", out);
-  TEST_ASSERT_EQUAL_UINT(1, cardHeadline("https://example.com/a/very/long/path is down", out, sizeof(out)));
-  TEST_ASSERT_EQUAL_UINT(24, std::strlen(out));
-  TEST_ASSERT_TRUE(tinyTextWidth(std::strlen(out), kTinyScaleMin) <= kLargeTextMaxWidthPx);
-  TEST_ASSERT_EQUAL_UINT(1, cardHeadline("ok", out, sizeof(out)));
-  TEST_ASSERT_EQUAL_STRING("ok", out);
 }
 
 void test_pacer_timing() {
@@ -1209,12 +1248,56 @@ void test_flip_respects_the_stored_sign() {
     TEST_ASSERT_TRUE(flip.feed(0.6f, t) == FlipDetector::Event::None);  // up = -0.6
   }
   TEST_ASSERT_TRUE(flip.faceDown());
+}
 
-  TEST_ASSERT_EQUAL_INT8(1, FlipDetector::signFromFlat(0.97f));
-  TEST_ASSERT_EQUAL_INT8(-1, FlipDetector::signFromFlat(-0.85f));
-  TEST_ASSERT_EQUAL_INT8(0, FlipDetector::signFromFlat(0.5f));   // not flat enough
-  TEST_ASSERT_EQUAL_INT8(0, FlipDetector::signFromFlat(-0.79f));
-  TEST_ASSERT_EQUAL_INT8(0, FlipDetector::signFromFlat(NAN));
+void test_z_learn_5s_flat_still() {
+  FlipDetector flip;
+  TEST_ASSERT_EQUAL_UINT32(5000, kZLearnMs);
+  // Flat and still for just under 5 s: nothing yet.
+  uint32_t t = 0;
+  for (; t < kZLearnMs; t += kSampleMs) {
+    TEST_ASSERT_EQUAL_INT8(0, flip.learn(-0.98f, 0.01f, t));
+  }
+  // At 5 s: the sign of az, once.
+  int8_t learned = 0;
+  for (uint32_t end = t + 3 * kSampleMs; t < end && learned == 0; t += kSampleMs) {
+    learned = flip.learn(-0.98f, 0.01f, t);
+  }
+  TEST_ASSERT_EQUAL_INT8(-1, learned);
+  TEST_ASSERT_EQUAL_INT8(0, flip.learn(-0.98f, 0.01f, t));  // reported once
+
+  // Moving (high-pass at kRaiseG / 2 or more) or not flat restarts the clock.
+  FlipDetector moving;
+  t = 0;
+  for (int round = 0; round < 4; ++round) {
+    for (uint32_t end = t + 4000; t < end; t += kSampleMs) {
+      TEST_ASSERT_EQUAL_INT8(0, moving.learn(0.97f, 0.02f, t));
+    }
+    TEST_ASSERT_EQUAL_INT8(0, moving.learn(0.97f, kRaiseG / 2.0f, t));  // a nudge
+    t += kSampleMs;
+    TEST_ASSERT_EQUAL_INT8(0, moving.learn(0.6f, 0.0f, t));  // propped at an angle
+    t += kSampleMs;
+  }
+  learned = 0;
+  for (uint32_t end = t + kZLearnMs + 100; t < end && learned == 0; t += kSampleMs) {
+    learned = moving.learn(0.97f, 0.02f, t);
+  }
+  TEST_ASSERT_EQUAL_INT8(1, learned);
+  // A sign that flips mid-stretch is a new stretch; NAN is not flat.
+  FlipDetector flipping;
+  for (t = 0; t < 4000; t += kSampleMs) {
+    flipping.learn(0.97f, 0.0f, t);
+  }
+  for (uint32_t end = t + 4000; t < end; t += kSampleMs) {
+    TEST_ASSERT_EQUAL_INT8(0, flipping.learn(-0.97f, 0.0f, t));
+  }
+  TEST_ASSERT_EQUAL_INT8(0, flipping.learn(NAN, 0.0f, t));
+  // Once calibrated it never learns again.
+  FlipDetector done;
+  done.configure(1);
+  for (t = 0; t < 2 * kZLearnMs; t += kSampleMs) {
+    TEST_ASSERT_EQUAL_INT8(0, done.learn(-0.98f, 0.0f, t));
+  }
 }
 
 void test_raise_fires_on_pick_up_not_on_a_knock() {
@@ -1432,6 +1515,116 @@ void test_access_key_parsing_and_matching() {
 }
 
 // ---------------------------------------------------------------------------
+// MeterBoard: the lane rules (five lanes, waiting and failed)
+// ---------------------------------------------------------------------------
+
+void test_five_lanes() {
+  TEST_ASSERT_EQUAL_UINT(5, kMaxMeters);
+  MeterBoard board;
+  const char *ids[] = {"a", "b", "c", "d", "e", "f"};
+  for (size_t i = 0; i < 5; ++i) {
+    TEST_ASSERT_TRUE(board.update(stateUpdate(ids[i], LaneState::Running), 1000 + i).outcome ==
+                     MeterOutcome::Created);
+  }
+  TEST_ASSERT_EQUAL_UINT(5, board.count());
+  // On screen in creation order.
+  for (size_t i = 0; i < 5; ++i) {
+    TEST_ASSERT_EQUAL_STRING(ids[i], board.displayLane(i)->id);
+  }
+  TEST_ASSERT_NULL(board.displayLane(5));
+  // A sixth evicts one: still five.
+  board.update(stateUpdate("f", LaneState::Running), 2000);
+  TEST_ASSERT_EQUAL_UINT(5, board.count());
+  TEST_ASSERT_FALSE(hasLane(board, "a"));  // the least recently updated running lane
+}
+
+void test_eviction_spares_waiting() {
+  MeterBoard board;
+  board.update(stateUpdate("w1", LaneState::Waiting), 1000);  // oldest of all
+  board.update(stateUpdate("w2", LaneState::Waiting), 2000);
+  board.update(stateUpdate("f1", LaneState::Failed), 3000);
+  board.update(stateUpdate("r1", LaneState::Running), 4000);
+  board.update(stateUpdate("d1", LaneState::Done), 5000);  // newest, but done
+  // Done goes first, however recent.
+  board.update(stateUpdate("n1", LaneState::Running), 6000);
+  TEST_ASSERT_FALSE(hasLane(board, "d1"));
+  // Then the least recently updated Running lane (r1, not the newer n1).
+  board.update(stateUpdate("n2", LaneState::Running), 7000);
+  TEST_ASSERT_FALSE(hasLane(board, "r1"));
+  TEST_ASSERT_TRUE(hasLane(board, "n1"));
+  // Then the running lanes again, before any failed or waiting one.
+  board.update(stateUpdate("n3", LaneState::Running), 8000);
+  TEST_ASSERT_FALSE(hasLane(board, "n1"));
+  // Make every remaining lane failed or waiting: the oldest Failed goes first.
+  board.update(stateUpdate("n2", LaneState::Failed), 9000);
+  board.update(stateUpdate("n3", LaneState::Waiting), 10000);
+  board.update(stateUpdate("x1", LaneState::Running), 11000);
+  TEST_ASSERT_FALSE(hasLane(board, "f1"));
+  TEST_ASSERT_TRUE(hasLane(board, "n2"));
+  board.update(stateUpdate("x1", LaneState::Failed), 12000);
+  board.update(stateUpdate("x2", LaneState::Running), 13000);
+  TEST_ASSERT_FALSE(hasLane(board, "n2"));
+  board.update(stateUpdate("x2", LaneState::Failed), 14000);
+  board.update(stateUpdate("x3", LaneState::Running), 15000);
+  TEST_ASSERT_FALSE(hasLane(board, "x1"));
+  // Only waiting lanes and failed x2 / running x3 left: the waiting ones last.
+  TEST_ASSERT_TRUE(hasLane(board, "w1") && hasLane(board, "w2") && hasLane(board, "n3"));
+  board.update(stateUpdate("x3", LaneState::Waiting), 16000);
+  board.update(stateUpdate("x2", LaneState::Waiting), 17000);
+  board.update(stateUpdate("y1", LaneState::Running), 18000);  // all five waiting now
+  TEST_ASSERT_FALSE(hasLane(board, "w1"));  // the oldest waiting lane
+  TEST_ASSERT_TRUE(hasLane(board, "w2"));
+}
+
+void test_waiting_exempt_from_stale_stall() {
+  MeterBoard board;
+  board.update(stateUpdate("agent", LaneState::Running), 0);
+  board.update(stateUpdate("agent", LaneState::Waiting), 1000);
+  int stalls = 0;
+  for (uint32_t now = 1000; now < kWaitingAbandonMs; now += 5000) {
+    const MeterTick tick = board.tick(now);
+    stalls += tick.stalledLane >= 0 ? 1 : 0;
+    TEST_ASSERT_FALSE(tick.changed);
+    TEST_ASSERT_FALSE(MeterBoard::isStale(*board.displayLane(0), now));
+  }
+  TEST_ASSERT_EQUAL_INT(0, stalls);
+  TEST_ASSERT_EQUAL_UINT(1, board.count());
+  // A tap clears finished and stale lanes, never a waiting one.
+  TEST_ASSERT_FALSE(board.clearInactive(kWaitingAbandonMs - 1));
+  // Abandoned after four hours of silence.
+  TEST_ASSERT_EQUAL_UINT32(4u * 3600000u, kWaitingAbandonMs);
+  TEST_ASSERT_TRUE(board.tick(1000 + kWaitingAbandonMs).changed);
+  TEST_ASSERT_EQUAL_UINT(0, board.count());
+  // A Running lane still goes stale as before.
+  board.update(stateUpdate("job", LaneState::Running), 0);
+  TEST_ASSERT_TRUE(MeterBoard::isStale(*board.displayLane(0), kMeterStaleMs));
+}
+
+void test_failed_lane_sticks_until_tap() {
+  MeterBoard board;
+  board.update(stateUpdate("build", LaneState::Running), 0);
+  board.update(stateUpdate("build", LaneState::Failed), 1000);
+  board.update(stateUpdate("lint", LaneState::Done), 1000);
+  board.tick(1000 + kMeterFinishedLingerMs);  // done lanes linger 10 minutes...
+  TEST_ASSERT_FALSE(hasLane(board, "lint"));
+  for (uint32_t now = 1000; now < 1000 + 2 * kMeterAbandonMs; now += 10000) {
+    TEST_ASSERT_EQUAL_INT(-1, board.tick(now).stalledLane);
+  }
+  TEST_ASSERT_TRUE(hasLane(board, "build"));  // ...failed ones stay
+  // The tap on the meter screen clears it.
+  Rig rig;
+  rig.meter(stateUpdate("build", LaneState::Running));
+  rig.now += 2000;
+  rig.meter(stateUpdate("build", LaneState::Failed));
+  TEST_ASSERT_EQUAL_INT(1, rig.errors);
+  rig.run(kMeterAbandonMs + 60000, 1000);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Meters);
+  rig.tap();
+  TEST_ASSERT_EQUAL_UINT(0, rig.meters.count());
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+}
+
+// ---------------------------------------------------------------------------
 // Presenter: the whole behaviour, on a hand-moved clock
 // ---------------------------------------------------------------------------
 
@@ -1444,25 +1637,64 @@ void test_presenter_starts_idle_and_dims() {
   TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
   rig.run(200);
   TEST_ASSERT_TRUE(rig.presenter.dimmed(rig.now));
-  // A touch that is not a tap, a tap, a pick-up and a message all restore.
+  // A touch that is not a tap, a pick-up and a message all restore it.
   rig.presenter.noteActivity(rig.now);
   TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
   rig.run(kIdleDimAfterMs + 100);
-  TEST_ASSERT_TRUE(rig.presenter.dimmed(rig.now));
   rig.presenter.onRaise(rig.now);
   TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
   rig.run(kIdleDimAfterMs + 100);
   rig.say("hi");
   TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
-  // A card never dims; back on idle the timer starts over.
-  rig.run(kIdleDimAfterMs * 2);
-  TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
+}
+
+void test_dim_any_view() {
+  Rig rig;
+  // A normal card dims like everything else.
+  rig.say("build is green");
+  rig.run(kIdleDimAfterMs + 100);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  TEST_ASSERT_TRUE(rig.presenter.dimmed(rig.now));
   rig.tap();
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
-  rig.run(kIdleDimAfterMs - 200);
+  // Meters dim; plain progress is not activity...
+  rig.meter(valueUpdate("train", 1, 50));
+  rig.run(kIdleDimAfterMs - 1000);
+  rig.meter(valueUpdate("train", 2, 50));
+  rig.run(1100);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Meters);
+  TEST_ASSERT_TRUE(rig.presenter.dimmed(rig.now));
+  // ...but a lane that needs you, finishes or fails is.
+  rig.meter(stateUpdate("train", LaneState::Waiting));
   TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
-  rig.run(400);
+  rig.run(kIdleDimAfterMs + 100);
+  rig.meter(stateUpdate("train", LaneState::Done));
+  TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
+  rig.run(kIdleDimAfterMs + 100);
+  // A quiet message raises the unread count: that counts too.
+  rig.say("fyi", Priority::Quiet);
+  TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
+  // Ask and Replay never dim.
+  rig.presenter.startAsk("SHIP IT", "YES", "NO", 120, rig.now);
+  rig.run(kIdleDimAfterMs * 2);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Ask);
+  TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
+  rig.tap(100);
+  rig.run(kAskFlashMs + 100);
+  rig.run(kChimeMinGapMs);
+  rig.say("the nightly build finished without errors");
+  rig.tap();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Replay);
+  TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now + kIdleDimAfterMs * 2));
+  // An urgent card stays lit while it pulses, then may dim.
+  rig.run(5000);
+  rig.say("disk full", Priority::Urgent);
+  rig.run(kIdleDimAfterMs * 2, 200);
+  TEST_ASSERT_TRUE(rig.presenter.cardUrgentPulsing(rig.now));
+  TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now));
+  rig.run(kUrgentMaxMs, 500);
+  TEST_ASSERT_TRUE(rig.presenter.cardUrgent());
+  TEST_ASSERT_FALSE(rig.presenter.cardUrgentPulsing(rig.now));
   TEST_ASSERT_TRUE(rig.presenter.dimmed(rig.now));
 }
 
@@ -1474,20 +1706,73 @@ void test_presenter_short_message_is_a_static_card() {
   TEST_ASSERT_EQUAL_UINT16(id, rig.presenter.card()->id);
   TEST_ASSERT_FALSE(rig.presenter.cardUrgent());
   // It waits: no auto-advance, and a pick-up changes nothing for a short one.
-  rig.run(60000);
+  rig.run(30000);
   rig.presenter.onRaise(rig.now);
   rig.tick();
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
   TEST_ASSERT_EQUAL_UINT(1, rig.queue.unreadCount());
   rig.tap();
+  TEST_ASSERT_EQUAL_INT(1, rig.ticks);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
   TEST_ASSERT_EQUAL_UINT(0, rig.queue.unreadCount());
   TEST_ASSERT_EQUAL_UINT(1, rig.queue.count());  // still in the history
 }
 
+void test_card_folds_after_45s() {
+  Rig rig;
+  TEST_ASSERT_EQUAL_UINT32(45000, kCardFoldMs);
+  const uint16_t id = rig.say("build is green");
+  rig.run(kCardFoldMs - 1000);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  // A touch (or a pick-up) starts the 45 s over.
+  rig.presenter.noteActivity(rig.now);
+  rig.run(kCardFoldMs - 1000);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  rig.presenter.onRaise(rig.now);
+  rig.run(kCardFoldMs - 1000);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  rig.run(2000);
+  // Folded: off the screen, still unread, not waiting for another turn.
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+  TEST_ASSERT_TRUE(rig.queue.find(id)->unread);
+  TEST_ASSERT_FALSE(rig.queue.find(id)->pending);
+  TEST_ASSERT_EQUAL_UINT(1, rig.queue.unreadCount());
+  // The lanes underneath come back: a card does not sit on them for hours.
+  rig.meter(stateUpdate("train", LaneState::Running));
+  rig.run(kChimeMinGapMs);
+  rig.say("tests are green");
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  rig.run(kCardFoldMs + 100);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Meters);
+  // A reopened (read) card folds the same way.
+  rig.presenter.replayFromHistory(id, rig.now);
+  rig.tick();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  rig.run(kCardFoldMs + 100);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Meters);
+}
+
+void test_urgent_never_folds_stops_pulsing() {
+  Rig rig;
+  rig.say("disk full", Priority::Urgent);
+  TEST_ASSERT_TRUE(rig.presenter.cardUrgentPulsing(rig.now));
+  rig.run(kUrgentMaxMs - 1000, 200);
+  TEST_ASSERT_TRUE(rig.presenter.cardUrgentPulsing(rig.now));
+  rig.run(2000, 200);
+  TEST_ASSERT_TRUE(rig.presenter.cardUrgent());
+  TEST_ASSERT_FALSE(rig.presenter.cardUrgentPulsing(rig.now));  // steady now
+  const int urgents = rig.urgents;
+  rig.run(kCardFoldMs * 20, 500);  // fifteen minutes, nobody taps
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  TEST_ASSERT_TRUE(rig.presenter.cardUrgent());
+  TEST_ASSERT_EQUAL_INT(urgents, rig.urgents);  // and silent
+  rig.tap();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+}
+
 void test_presenter_long_message_waits_then_replays_on_tap() {
   Rig rig;
-  rig.say("the nightly build finished without errors");  // 6 words
+  rig.say("the nightly build finished without errors");  // 6 words, too long for its card
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
   // Raise-to-read: nothing is flashed until someone notices.
   rig.run(30000);
@@ -1528,11 +1813,21 @@ void test_presenter_pick_up_starts_the_replay() {
   rig.presenter.onRaise(rig.now);
   rig.tick();
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Replay);
-  // A tap during the replay stops it.
+  // A tap during the replay stops it, with a tick.
   rig.run(300);
   rig.tap();
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+  TEST_ASSERT_EQUAL_INT(1, rig.ticks);
   TEST_ASSERT_EQUAL_UINT(0, rig.queue.unreadCount());
+  // BOOT does the same.
+  rig.run(kChimeMinGapMs);
+  rig.say("the nightly build finished without errors again");
+  rig.tap();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Replay);
+  TEST_ASSERT_TRUE(rig.presenter.cancelReplay(rig.now));
+  rig.tick();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+  TEST_ASSERT_FALSE(rig.presenter.cancelReplay(rig.now));
 }
 
 void test_presenter_quiet_is_history_only() {
@@ -1549,7 +1844,7 @@ void test_presenter_quiet_is_history_only() {
 
 void test_presenter_urgent_pulses_rebeeps_and_clears_on_tap() {
   Rig rig;
-  rig.say("first normal one here please");  // a long, unread normal card
+  rig.say("first normal one here please");  // an unread normal card
   const uint16_t urgent = rig.say("disk full", Priority::Urgent);
   TEST_ASSERT_EQUAL_INT(1, rig.urgents);  // three rising notes, at once
   // The urgent card takes the screen; the normal one goes back in the queue.
@@ -1570,7 +1865,7 @@ void test_presenter_urgent_pulses_rebeeps_and_clears_on_tap() {
   TEST_ASSERT_EQUAL_INT(2, rig.urgents);
   rig.run(kUrgentMaxMs * 2, 200);
   TEST_ASSERT_EQUAL_INT(1 + static_cast<int>(kUrgentMaxMs / kUrgentRebeepMs) - 1, rig.urgents);
-  TEST_ASSERT_TRUE(rig.presenter.cardUrgent());  // still up and pulsing, just silent
+  TEST_ASSERT_TRUE(rig.presenter.cardUrgent());  // still up, steady and silent
 
   rig.tap();
   TEST_ASSERT_FALSE(rig.presenter.cardUrgent());
@@ -1582,7 +1877,7 @@ void test_presenter_urgent_pulses_rebeeps_and_clears_on_tap() {
   TEST_ASSERT_EQUAL_INT(urgentsAfterTap, rig.urgents);
 }
 
-void test_presenter_burst_of_five_collapses_to_one_card() {
+void test_burst_leaves_no_card() {
   Rig rig;
   for (int i = 0; i < 5; ++i) {
     char text[32];
@@ -1590,30 +1885,27 @@ void test_presenter_burst_of_five_collapses_to_one_card() {
     rig.say(text);
     rig.run(400);
   }
+  // One chime; the fourth arrival folded the card and everything waiting.
   TEST_ASSERT_EQUAL_INT(1, rig.chimes);
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Burst);
-  TEST_ASSERT_EQUAL_UINT(5, rig.presenter.burstCount());
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
   TEST_ASSERT_NULL(rig.presenter.card());
-  // More keep counting on the same card.
+  TEST_ASSERT_EQUAL_UINT(5, rig.queue.unreadCount());
+  TEST_ASSERT_EQUAL_UINT(0, rig.queue.pendingCount());
+  // More keep counting, silently and without a card.
   rig.say("job 5 finished ok today");
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Burst);
-  TEST_ASSERT_EQUAL_UINT(6, rig.presenter.burstCount());
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+  TEST_ASSERT_EQUAL_UINT(6, rig.queue.unreadCount());
   TEST_ASSERT_EQUAL_INT(1, rig.chimes);
 
-  // An urgent one still gets its own card, then the burst card returns.
+  // An urgent one still gets its own card, and the idle hero is underneath.
   rig.say("fire", Priority::Urgent);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
   TEST_ASSERT_TRUE(rig.presenter.cardUrgent());
   rig.tap();
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Burst);
-  TEST_ASSERT_EQUAL_UINT(6, rig.presenter.burstCount());
-
-  // One tap opens the history and everything counts as read.
-  TEST_ASSERT_FALSE(rig.presenter.takeHistoryRequest());
-  rig.tap();
-  TEST_ASSERT_TRUE(rig.presenter.takeHistoryRequest());
-  TEST_ASSERT_FALSE(rig.presenter.takeHistoryRequest());
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+  TEST_ASSERT_EQUAL_UINT(6, rig.queue.unreadCount());
+  // Opening the list reads them all.
+  rig.presenter.historyOpened();
   TEST_ASSERT_EQUAL_UINT(0, rig.queue.unreadCount());
   // The next lone message is an ordinary card again.
   rig.run(kBurstWindowMs + 1000);
@@ -1627,6 +1919,7 @@ void test_presenter_face_down_queues_then_flushes_urgent_first() {
   rig.tick();
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Dark);
   TEST_ASSERT_TRUE(rig.presenter.dnd());
+  TEST_ASSERT_EQUAL_INT(1, rig.ticks);  // "heard you": the one sound DND makes
 
   const uint16_t first = rig.say("first normal message here now");
   rig.run(15000);
@@ -1636,7 +1929,7 @@ void test_presenter_face_down_queues_then_flushes_urgent_first() {
   rig.say("quiet note", Priority::Quiet);
   rig.run(kUrgentRebeepMs * 2, 200);
   // Silence, darkness, everything held back; touch is ignored.
-  TEST_ASSERT_EQUAL_INT(0, rig.chimes + rig.urgents + rig.softs);
+  TEST_ASSERT_EQUAL_INT(0, rig.chimes + rig.urgents);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Dark);
   rig.tap();
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Dark);
@@ -1644,28 +1937,20 @@ void test_presenter_face_down_queues_then_flushes_urgent_first() {
   TEST_ASSERT_EQUAL_UINT(3, rig.queue.pendingCount());
   TEST_ASSERT_EQUAL_UINT(4, rig.queue.unreadCount());
 
-  // Face-up: one soft note, "3 NEW", then the cards, urgent first.
+  // Face-up: one chime, the urgent card first, the normal ones folded.
   rig.presenter.setFaceDown(false, rig.now);
   rig.tick();
-  TEST_ASSERT_EQUAL_INT(1, rig.softs);
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Summary);
-  TEST_ASSERT_EQUAL_UINT(3, rig.presenter.summaryCount());
-  rig.run(kDndSummaryMs + 100);
+  TEST_ASSERT_EQUAL_INT(1, rig.chimes);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
   TEST_ASSERT_EQUAL_UINT16(urgent, rig.presenter.card()->id);
   TEST_ASSERT_EQUAL_INT(1, rig.urgents);  // its alert, now that it may sound
-  rig.tap();                              // long urgent: the tap starts its replay
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Replay);
-  rig.run(5000);
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
-  TEST_ASSERT_EQUAL_UINT16(first, rig.presenter.card()->id);
-  rig.tap();
-  rig.run(5000);
-  TEST_ASSERT_EQUAL_UINT16(second, rig.presenter.card()->id);
+  TEST_ASSERT_FALSE(rig.queue.find(first)->pending);
+  TEST_ASSERT_FALSE(rig.queue.find(second)->pending);
   rig.tap();
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
-  TEST_ASSERT_EQUAL_INT(0, rig.chimes);  // the flush itself does not chime per card
-  TEST_ASSERT_EQUAL_UINT(1, rig.queue.unreadCount());  // the quiet one, until history is opened
+  // first, second and the quiet one wait in "N NEW".
+  TEST_ASSERT_EQUAL_UINT(3, rig.queue.unreadCount());
+  TEST_ASSERT_EQUAL_UINT(0, rig.queue.pendingCount());
 }
 
 void test_presenter_face_down_takes_back_the_card_on_screen() {
@@ -1677,19 +1962,21 @@ void test_presenter_face_down_takes_back_the_card_on_screen() {
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Dark);
   TEST_ASSERT_EQUAL_UINT(1, rig.queue.pendingCount());  // not lost, not read
   rig.presenter.setFaceDown(false, rig.now);
-  rig.run(kDndSummaryMs + 100);
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
-  TEST_ASSERT_EQUAL_UINT16(id, rig.presenter.card()->id);
+  rig.tick();
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);  // folded into "1 NEW"
+  TEST_ASSERT_TRUE(rig.queue.find(id)->unread);
+  TEST_ASSERT_EQUAL_INT(2, rig.chimes);  // its arrival, then "something waited"
 
-  // Nothing waiting: face-up gives the soft note and no summary.
-  rig.tap();
+  // Nothing waiting: face-up gives a tick and no chime.
+  rig.presenter.historyOpened();
   rig.run(3000);
   rig.presenter.setFaceDown(true, rig.now);
   rig.tick();
-  const int softs = rig.softs;
+  const int ticks = rig.ticks;
   rig.presenter.setFaceDown(false, rig.now);
   rig.tick();
-  TEST_ASSERT_EQUAL_INT(softs + 1, rig.softs);
+  TEST_ASSERT_EQUAL_INT(ticks + 1, rig.ticks);
+  TEST_ASSERT_EQUAL_INT(2, rig.chimes);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
 }
 
@@ -1703,22 +1990,21 @@ void test_presenter_many_messages_during_dnd_collapse() {
   rig.say("and one urgent", Priority::Urgent);
   rig.presenter.setFaceDown(false, rig.now);
   rig.tick();
-  TEST_ASSERT_EQUAL_UINT(7, rig.presenter.summaryCount());
-  rig.run(kDndSummaryMs + 100);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);  // the urgent one first
   TEST_ASSERT_TRUE(rig.presenter.cardUrgent());
   rig.tap();
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Burst);  // not six cards to tap through
-  TEST_ASSERT_EQUAL_UINT(6, rig.presenter.burstCount());
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);  // not six cards to tap through
+  TEST_ASSERT_EQUAL_UINT(6, rig.queue.unreadCount());
 }
 
 void test_presenter_manual_dnd_is_silent_with_the_screen_on() {
   Rig rig;
   rig.presenter.setManualDnd(true, rig.now);
   rig.tick();
+  TEST_ASSERT_EQUAL_INT(1, rig.ticks);
   rig.say("held back while busy", Priority::Urgent);
   rig.run(kUrgentRebeepMs * 2, 200);
-  TEST_ASSERT_EQUAL_INT(0, rig.chimes + rig.urgents + rig.softs);
+  TEST_ASSERT_EQUAL_INT(0, rig.chimes + rig.urgents);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
   TEST_ASSERT_EQUAL_UINT(1, rig.queue.pendingCount());
   // Flipping the bar while the menu toggle is on changes nothing audible.
@@ -1726,14 +2012,12 @@ void test_presenter_manual_dnd_is_silent_with_the_screen_on() {
   rig.tick();
   rig.presenter.setFaceDown(false, rig.now);
   rig.tick();
-  TEST_ASSERT_EQUAL_INT(0, rig.softs);
+  TEST_ASSERT_EQUAL_INT(1, rig.ticks);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
 
   rig.presenter.setManualDnd(false, rig.now);
   rig.tick();
-  TEST_ASSERT_EQUAL_INT(1, rig.softs);
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Summary);
-  rig.run(kDndSummaryMs + 100);
+  TEST_ASSERT_EQUAL_INT(1, rig.chimes);
   TEST_ASSERT_TRUE(rig.presenter.cardUrgent());
   TEST_ASSERT_EQUAL_INT(1, rig.urgents);
 }
@@ -1742,42 +2026,108 @@ void test_presenter_meters_done_failed_and_stall_message() {
   Rig rig;
   MeterUpdate update = valueUpdate("train", 0, 50);
   update.label = "TRAIN";
-  TEST_ASSERT_TRUE(rig.presenter.updateMeter(update, rig.now).outcome == MeterOutcome::Created);
-  rig.tick();
+  TEST_ASSERT_TRUE(rig.meter(update).outcome == MeterOutcome::Created);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Meters);
-  TEST_ASSERT_FALSE(rig.presenter.dimmed(rig.now + kIdleDimAfterMs * 3));  // meters stay lit
 
-  // No update for 15 minutes: exactly one "TRAIN STALLED" message.
+  // No update for 15 minutes: exactly one quiet "TRAIN STALLED" message.
   rig.run(kStallAlertMs + 60000, 500);
   TEST_ASSERT_EQUAL_UINT(1, rig.queue.count());
   TEST_ASSERT_EQUAL_STRING("TRAIN STALLED", rig.queue.newest(0)->text);
-  TEST_ASSERT_EQUAL_INT(1, rig.chimes);
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  TEST_ASSERT_TRUE(rig.queue.newest(0)->priority == Priority::Quiet);
+  TEST_ASSERT_EQUAL_INT(0, rig.chimes);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Meters);  // no card over the lanes
   rig.run(kStallAlertMs, 500);
   TEST_ASSERT_EQUAL_UINT(1, rig.queue.count());
-  rig.tap();
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Meters);
-
-  // Reaching max plays the arpeggio once.
-  TEST_ASSERT_TRUE(rig.presenter.updateMeter(valueUpdate("train", 50, 50), rig.now).event ==
-                   MeterEvent::Done);
-  rig.tick();
-  TEST_ASSERT_EQUAL_INT(1, rig.dones);
-  rig.presenter.updateMeter(stateUpdate("deploy", LaneState::Running), rig.now);
-  rig.now += 10;
-  rig.presenter.updateMeter(stateUpdate("deploy", LaneState::Failed), rig.now);
-  rig.tick();
-  TEST_ASSERT_EQUAL_INT(1, rig.fails);
 
   // An invalid update changes and plays nothing.
   MeterUpdate bad;
   bad.id = "x";
-  TEST_ASSERT_TRUE(rig.presenter.updateMeter(bad, rig.now).outcome == MeterOutcome::Invalid);
-  TEST_ASSERT_EQUAL_UINT(2, rig.meters.count());
+  TEST_ASSERT_TRUE(rig.meter(bad).outcome == MeterOutcome::Invalid);
+  TEST_ASSERT_EQUAL_UINT(1, rig.meters.count());
 
-  // A tap clears finished lanes; with none left the idle screen returns.
+  // A tap clears stale lanes; with none left the idle screen returns.
   rig.tap();
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+}
+
+void test_lane_done_posts_quiet_history() {
+  Rig rig;
+  MeterUpdate update = stateUpdate("train", LaneState::Running);
+  update.label = "TRAIN";
+  rig.meter(update);
+  for (int minute = 0; minute < 72; minute += 6) {  // heartbeats: no STALLED line
+    rig.run(6u * 60000u, 1000);
+    rig.meter(stateUpdate("train", LaneState::Running));
+  }
+  rig.meter(stateUpdate("train", LaneState::Done));
+  TEST_ASSERT_EQUAL_INT(1, rig.successes);
+  TEST_ASSERT_EQUAL_UINT(1, rig.queue.count());
+  const Message *done = rig.queue.newest(0);
+  TEST_ASSERT_EQUAL_STRING("TRAIN DONE IN 1H 12M", done->text);
+  TEST_ASSERT_EQUAL_STRING("METER", done->title);
+  TEST_ASSERT_TRUE(done->priority == Priority::Quiet);
+  TEST_ASSERT_TRUE(done->unread);            // counted in "N NEW"
+  TEST_ASSERT_FALSE(done->pending);          // but no card
+  TEST_ASSERT_FALSE(done->logged);           // and it goes to the SD log
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Meters);
+
+  // Failed: the lane's note, or how long it ran.
+  rig.meter(stateUpdate("lint", LaneState::Running));
+  rig.run(3u * 60000u, 1000);
+  rig.meter(stateUpdate("lint", LaneState::Failed));
+  TEST_ASSERT_EQUAL_INT(1, rig.errors);
+  TEST_ASSERT_EQUAL_STRING("lint FAILED - AFTER 3M", rig.queue.newest(0)->text);
+  MeterUpdate withNote = stateUpdate("deploy", LaneState::Failed);
+  withNote.note = "EXIT 2 AFTER 5S";
+  rig.meter(withNote);
+  TEST_ASSERT_EQUAL_STRING("deploy FAILED - EXIT 2 AFTER 5S", rig.queue.newest(0)->text);
+  TEST_ASSERT_EQUAL_UINT(3, rig.queue.unreadCount());
+  TEST_ASSERT_EQUAL_INT(0, rig.chimes);
+  // Repeating the final update does not post it again.
+  rig.meter(stateUpdate("train", LaneState::Done));
+  TEST_ASSERT_EQUAL_UINT(3, rig.queue.count());
+}
+
+void test_waiting_chime_needs_60s_run() {
+  TEST_ASSERT_EQUAL_UINT32(60000, kWaitChimeMinRunMs);
+  Rig rig;
+  // An agent that hands the turn back within a minute: no sound.
+  rig.meter(stateUpdate("agent", LaneState::Running));
+  rig.run(30000);
+  MeterResult result = rig.meter(stateUpdate("agent", LaneState::Waiting));
+  TEST_ASSERT_TRUE(result.enteredWaiting);
+  TEST_ASSERT_UINT32_WITHIN(100, 30000, result.ranMs);
+  TEST_ASSERT_EQUAL_INT(0, rig.chimes);
+  // Still waiting: a repeat is not a new entry.
+  result = rig.meter(stateUpdate("agent", LaneState::Waiting));
+  TEST_ASSERT_FALSE(result.enteredWaiting);
+  // After a real run: one chime.
+  rig.meter(stateUpdate("agent", LaneState::Running));
+  rig.run(kWaitChimeMinRunMs + 1000, 500);
+  result = rig.meter(stateUpdate("agent", LaneState::Waiting));
+  TEST_ASSERT_TRUE(result.enteredWaiting);
+  TEST_ASSERT_TRUE(result.ranMs >= kWaitChimeMinRunMs);
+  TEST_ASSERT_EQUAL_INT(1, rig.chimes);
+  // Heartbeats while running do not restart the run clock.
+  rig.meter(stateUpdate("agent", LaneState::Running));
+  for (int i = 0; i < 4; ++i) {
+    rig.run(20000, 500);
+    rig.meter(stateUpdate("agent", LaneState::Running));
+  }
+  TEST_ASSERT_TRUE(rig.meter(stateUpdate("agent", LaneState::Waiting)).ranMs >= 80000);
+  TEST_ASSERT_EQUAL_INT(2, rig.chimes);
+  // The chime shares the limiter's gap, and DND keeps it silent.
+  rig.meter(stateUpdate("other", LaneState::Running));
+  rig.run(kWaitChimeMinRunMs + 1000, 500);
+  rig.presenter.setManualDnd(true, rig.now);
+  rig.meter(stateUpdate("other", LaneState::Waiting));
+  TEST_ASSERT_EQUAL_INT(2, rig.chimes);
+  // A lane created already waiting has not run: no chime.
+  rig.presenter.setManualDnd(false, rig.now);
+  rig.run(kChimeMinGapMs);
+  const int before = rig.chimes;
+  TEST_ASSERT_EQUAL_UINT32(0, rig.meter(stateUpdate("fresh", LaneState::Waiting)).ranMs);
+  TEST_ASSERT_EQUAL_INT(before, rig.chimes);
 }
 
 void test_presenter_ask_tap_tilt_and_expiry() {
@@ -1786,15 +2136,15 @@ void test_presenter_ask_tap_tilt_and_expiry() {
   const uint16_t id = rig.presenter.startAsk("SHIP IT", "YES", "NO", 120, rig.now);
   rig.tick();
   TEST_ASSERT_TRUE(id != 0);
-  TEST_ASSERT_EQUAL_INT(1, rig.askPrompts);
+  TEST_ASSERT_EQUAL_INT(2, rig.chimes);  // the card, then the question
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Ask);  // a blocked script comes first
   TEST_ASSERT_EQUAL_UINT16(0, rig.presenter.startAsk("AGAIN", "A", "B", 120, rig.now));
 
   rig.tap(100);  // left half
   TEST_ASSERT_TRUE(rig.ask.statusFor(id) == AskStatus::Answered);
   TEST_ASSERT_EQUAL_STRING("YES", rig.ask.answer());
-  TEST_ASSERT_EQUAL_INT(1, rig.askAnswers);
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Ask);  // the chosen half flashes
+  TEST_ASSERT_EQUAL_INT(1, rig.confirms);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Ask);  // the chosen half blinks
   TEST_ASSERT_EQUAL_INT(0, rig.presenter.askFlashSide());
   rig.run(kAskFlashMs + 100);
   TEST_ASSERT_EQUAL_INT(-1, rig.presenter.askFlashSide());
@@ -1819,16 +2169,89 @@ void test_presenter_ask_tap_tilt_and_expiry() {
   }
   rig.tick();
   TEST_ASSERT_EQUAL_STRING("LEFT", rig.ask.answer());
-  TEST_ASSERT_EQUAL_INT(3, rig.askAnswers);
+  TEST_ASSERT_EQUAL_INT(3, rig.confirms);
   rig.run(kAskFlashMs + 100);
 
-  // Expiry: the screen goes back and /answer would say "expired".
+  // Expiry: see test_ask_expired_hold.
   const uint16_t fourth = rig.presenter.startAsk("SLOW", "A", "B", 10, rig.now);
   rig.run(9000);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Ask);
-  rig.run(1500);
+  rig.run(1100);
   TEST_ASSERT_TRUE(rig.ask.statusFor(fourth) == AskStatus::Expired);
+  rig.run(kAskExpiredMs + 100);
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+}
+
+void test_ask_expired_hold() {
+  Rig rig;
+  const uint16_t id = rig.presenter.startAsk("SLOW", "A", "B", 10, rig.now);
+  rig.run(10000);
+  TEST_ASSERT_TRUE(rig.ask.statusFor(id) == AskStatus::Expired);
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Ask);
+  TEST_ASSERT_TRUE(rig.presenter.expiredShowing());
+  TEST_ASSERT_EQUAL_INT(1, rig.dones);
+  // A tap in the window does nothing: no answer, no sound.
+  rig.tap(100);
+  TEST_ASSERT_TRUE(rig.ask.statusFor(id) == AskStatus::Expired);
+  TEST_ASSERT_EQUAL_INT(0, rig.confirms);
+  TEST_ASSERT_EQUAL_INT(0, rig.ticks);
+  rig.run(kAskExpiredMs - 200);
+  TEST_ASSERT_TRUE(rig.presenter.expiredShowing());
+  rig.run(300);
+  TEST_ASSERT_FALSE(rig.presenter.expiredShowing());
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
+  // A new question replaces the hold at once.
+  rig.presenter.startAsk("SLOW", "A", "B", 5, rig.now);
+  rig.run(5100);
+  TEST_ASSERT_TRUE(rig.presenter.expiredShowing());
+  const uint16_t next = rig.presenter.startAsk("NEXT", "A", "B", 60, rig.now);
+  rig.tick();
+  TEST_ASSERT_TRUE(next != 0);
+  TEST_ASSERT_FALSE(rig.presenter.expiredShowing());
+  rig.tap(600);
+  TEST_ASSERT_EQUAL_STRING("B", rig.ask.answer());
+}
+
+void test_tilt_progress() {
+  AskState ask;
+  ask.begin("Q", "A", "B", 120, 0);
+  TEST_ASSERT_FALSE(ask.tiltArmed());
+  TEST_ASSERT_EQUAL_INT(-1, ask.tiltSide());
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, ask.tiltProgress(0));
+  ask.feedTilt(0.0f, 0);
+  TEST_ASSERT_TRUE(ask.tiltArmed());
+  ask.feedTilt(0.6f, 100);  // the hold starts
+  TEST_ASSERT_EQUAL_INT(1, ask.tiltSide());
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, ask.tiltProgress(100));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.5f, ask.tiltProgress(100 + kTiltAnswerHoldMs / 2));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.0f, ask.tiltProgress(100 + kTiltAnswerHoldMs * 3));
+  ask.feedTilt(0.25f, 200);  // the dead band: the hold is gone
+  TEST_ASSERT_EQUAL_INT(-1, ask.tiltSide());
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, ask.tiltProgress(300));
+  ask.feedTilt(-0.6f, 300);
+  TEST_ASSERT_EQUAL_INT(0, ask.tiltSide());
+
+  // The Presenter ticks when a hold starts and confirms the answer.
+  Rig rig;
+  rig.presenter.startAsk("TILT", "LEFT", "RIGHT", 120, rig.now);
+  rig.tick();
+  rig.presenter.onTilt(0.0f, rig.now);
+  TEST_ASSERT_EQUAL_INT(0, rig.ticks);
+  for (int i = 0; i < 10; ++i) {
+    rig.now += kSampleMs;
+    rig.presenter.onTilt(0.6f, rig.now);
+  }
+  rig.tick();
+  TEST_ASSERT_EQUAL_INT(1, rig.ticks);
+  TEST_ASSERT_TRUE(rig.ask.tiltProgress(rig.now) > 0.0f);
+  for (int i = 0; i < 100 && rig.ask.pending(); ++i) {
+    rig.now += kSampleMs;
+    rig.presenter.onTilt(0.6f, rig.now);
+  }
+  rig.tick();
+  TEST_ASSERT_EQUAL_STRING("RIGHT", rig.ask.answer());
+  TEST_ASSERT_EQUAL_INT(1, rig.confirms);
+  TEST_ASSERT_EQUAL_INT(1, rig.ticks);
 }
 
 void test_presenter_ask_while_face_down_ignores_tilt_and_touch() {
@@ -1836,7 +2259,7 @@ void test_presenter_ask_while_face_down_ignores_tilt_and_touch() {
   rig.presenter.setFaceDown(true, rig.now);
   const uint16_t id = rig.presenter.startAsk("SHIP IT", "YES", "NO", 120, rig.now);
   rig.tick();
-  TEST_ASSERT_EQUAL_INT(0, rig.askPrompts);  // silent
+  TEST_ASSERT_EQUAL_INT(0, rig.chimes);  // silent
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Dark);
   rig.tap(100);
   for (int i = 0; i < 200; ++i) {
@@ -1886,14 +2309,13 @@ void test_presenter_face_down_during_a_replay_keeps_the_message_unread() {
   rig.run(60000, 500);
   rig.presenter.setFaceDown(false, rig.now);
   rig.tick();
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Summary);
-  TEST_ASSERT_EQUAL_UINT(1, rig.presenter.summaryCount());
-  rig.run(kDndSummaryMs + 100);
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
-  TEST_ASSERT_EQUAL_UINT16(id, rig.presenter.card()->id);
-  TEST_ASSERT_EQUAL_INT(1, rig.chimes);  // it chimed when it arrived, not again
+  TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);  // in "1 NEW"
+  TEST_ASSERT_TRUE(rig.queue.find(id)->unread);
+  TEST_ASSERT_EQUAL_INT(2, rig.chimes);  // its arrival, then "something waited"
 
   // The menu's do-not-disturb cuts a replay short the same way.
+  rig.run(kChimeMinGapMs);
+  rig.say("another long message that needs a replay now");
   rig.tap();
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Replay);
   rig.presenter.setManualDnd(true, rig.now);
@@ -1901,8 +2323,8 @@ void test_presenter_face_down_during_a_replay_keeps_the_message_unread() {
   TEST_ASSERT_EQUAL_UINT(1, rig.queue.pendingCount());
 }
 
-// A short message reopened from the history list is a card that has been
-// read. It stays until tapped, but only while nothing else wants the screen.
+// A message reopened from the history list is a card that has been read. It
+// gives way to anything new, and folds like any normal card.
 void test_presenter_read_card_from_history_gives_way_to_new_messages() {
   Rig rig;
   const uint16_t old = rig.say("BUILD OK");
@@ -1912,8 +2334,7 @@ void test_presenter_read_card_from_history_gives_way_to_new_messages() {
   rig.tick();
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
   TEST_ASSERT_FALSE(rig.presenter.card()->unread);
-  rig.run(600000, 1000);  // ten minutes, nobody taps
-  TEST_ASSERT_TRUE(rig.presenter.view() == View::Card);
+  rig.run(30000, 1000);
   TEST_ASSERT_EQUAL_UINT16(old, rig.presenter.card()->id);
 
   const uint16_t urgent = rig.say("PROD IS DOWN", Priority::Urgent);
@@ -1950,17 +2371,19 @@ void test_presenter_tick_older_than_the_request_keeps_ask_and_meters() {
   Rig rig;
   rig.run(4000);
   TEST_ASSERT_EQUAL_UINT16(1, rig.presenter.startAsk("SHIP IT", "YES", "NO", 120, rig.now + 1));
-  rig.presenter.updateMeter(valueUpdate("train", 14, 50), rig.now + 1);
-  rig.presenter.updateMeter(stateUpdate("build", LaneState::Done), rig.now + 1);
+  rig.presenter.updateMeter(valueUpdate("train", 14, 50), rig.now + 1, kEpoch);
+  rig.presenter.updateMeter(stateUpdate("build", LaneState::Done), rig.now + 1, kEpoch);
   rig.tick();  // at rig.now: 1 ms before the requests
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Ask);
   TEST_ASSERT_TRUE(rig.ask.pending());
   TEST_ASSERT_EQUAL_UINT(2, rig.meters.count());
-  TEST_ASSERT_EQUAL_INT(1, rig.dones);
+  TEST_ASSERT_EQUAL_INT(1, rig.successes);
   rig.run(1000);
   TEST_ASSERT_TRUE(rig.ask.pending());
   TEST_ASSERT_EQUAL_UINT(2, rig.meters.count());
-  TEST_ASSERT_EQUAL_UINT(0, rig.queue.count());  // no "STALLED" message either
+  // Only the quiet "DONE" line: no "STALLED" message.
+  TEST_ASSERT_EQUAL_UINT(1, rig.queue.count());
+  TEST_ASSERT_EQUAL_STRING("build DONE IN 0S", rig.queue.newest(0)->text);
 }
 
 // The single-clock rule: handlers stamp with the loop's clock, but anything
@@ -1970,7 +2393,7 @@ void test_interleaved_stamps() {
   Rig rig;
   rig.run(2000);
   const uint32_t stamp = rig.now + 5;
-  rig.presenter.updateMeter(valueUpdate("train", 14, 50), stamp);
+  rig.presenter.updateMeter(valueUpdate("train", 14, 50), stamp, kEpoch);
   const uint16_t askId = rig.presenter.startAsk("SHIP IT", "YES", "NO", 120, stamp);
   const uint16_t messageId = rig.presenter.postMessage(Priority::Normal, "", "hello", stamp, kEpoch);
   TEST_ASSERT_TRUE(askId != 0);
@@ -2044,7 +2467,6 @@ void test_presenter_flood_never_leaves_a_dangling_card() {
   // And it can always be drained back to idle.
   for (int i = 0; i < 60 && rig.presenter.view() != View::Idle; ++i) {
     rig.tap();
-    rig.presenter.takeHistoryRequest();
     rig.run(3000, 100);
   }
   TEST_ASSERT_TRUE(rig.presenter.view() == View::Idle);
@@ -2105,9 +2527,9 @@ int main(int, char **) {
   RUN_TEST(test_text_buf_json_and_truncation);
 
   RUN_TEST(test_words_split_on_whitespace);
-  RUN_TEST(test_words_static_for_three_or_fewer);
+  RUN_TEST(test_card_layout_one_two_partial);
   RUN_TEST(test_words_long_tokens_are_ellipsized_at_twenty_four);
-  RUN_TEST(test_first_words_and_card_headline);
+  RUN_TEST(test_first_words);
   RUN_TEST(test_pacer_timing);
 
   RUN_TEST(test_ask_pending_then_answered_by_tap);
@@ -2121,6 +2543,7 @@ int main(int, char **) {
   RUN_TEST(test_flip_never_fires_uncalibrated);
   RUN_TEST(test_flip_needs_the_hold_time);
   RUN_TEST(test_flip_respects_the_stored_sign);
+  RUN_TEST(test_z_learn_5s_flat_still);
   RUN_TEST(test_raise_fires_on_pick_up_not_on_a_knock);
   RUN_TEST(test_raise_ignores_a_gap_in_the_stream);
 
@@ -2132,19 +2555,30 @@ int main(int, char **) {
   RUN_TEST(test_access_key_parsing_and_matching);
   RUN_TEST(test_sample_watchdog_notices_a_silent_sensor_and_its_return);
 
+  RUN_TEST(test_five_lanes);
+  RUN_TEST(test_eviction_spares_waiting);
+  RUN_TEST(test_waiting_exempt_from_stale_stall);
+  RUN_TEST(test_failed_lane_sticks_until_tap);
   RUN_TEST(test_presenter_starts_idle_and_dims);
+  RUN_TEST(test_dim_any_view);
   RUN_TEST(test_presenter_short_message_is_a_static_card);
+  RUN_TEST(test_card_folds_after_45s);
+  RUN_TEST(test_urgent_never_folds_stops_pulsing);
   RUN_TEST(test_presenter_long_message_waits_then_replays_on_tap);
   RUN_TEST(test_presenter_pick_up_starts_the_replay);
   RUN_TEST(test_presenter_quiet_is_history_only);
   RUN_TEST(test_presenter_urgent_pulses_rebeeps_and_clears_on_tap);
-  RUN_TEST(test_presenter_burst_of_five_collapses_to_one_card);
+  RUN_TEST(test_burst_leaves_no_card);
   RUN_TEST(test_presenter_face_down_queues_then_flushes_urgent_first);
   RUN_TEST(test_presenter_face_down_takes_back_the_card_on_screen);
   RUN_TEST(test_presenter_many_messages_during_dnd_collapse);
   RUN_TEST(test_presenter_manual_dnd_is_silent_with_the_screen_on);
   RUN_TEST(test_presenter_meters_done_failed_and_stall_message);
+  RUN_TEST(test_lane_done_posts_quiet_history);
+  RUN_TEST(test_waiting_chime_needs_60s_run);
   RUN_TEST(test_presenter_ask_tap_tilt_and_expiry);
+  RUN_TEST(test_ask_expired_hold);
+  RUN_TEST(test_tilt_progress);
   RUN_TEST(test_presenter_ask_while_face_down_ignores_tilt_and_touch);
   RUN_TEST(test_presenter_ask_interrupting_a_replay_keeps_the_message_unread);
   RUN_TEST(test_presenter_face_down_during_a_replay_keeps_the_message_unread);

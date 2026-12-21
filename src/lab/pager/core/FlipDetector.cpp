@@ -15,13 +15,23 @@ void FlipDetector::configure(int8_t zSign) {
 void FlipDetector::reset() {
   faceDown_ = false;
   timing_ = false;
+  learnSign_ = 0;
 }
 
-int8_t FlipDetector::signFromFlat(float az) {
-  if (!std::isfinite(az) || std::fabs(az) < kZCalibrateMinG) {
+int8_t FlipDetector::learn(float az, float highPassG, uint32_t tMs) {
+  const bool flatAndStill = zSign_ == 0 && std::isfinite(az) && std::isfinite(highPassG) &&
+                            std::fabs(az) >= kZCalibrateMinG && highPassG < kRaiseG / 2.0f;
+  const int8_t sign = !flatAndStill ? 0 : (az > 0.0f ? 1 : -1);
+  if (sign == 0 || sign != learnSign_) {
+    learnSign_ = sign;  // a new stretch starts (or none)
+    learnSinceMs_ = tMs;
     return 0;
   }
-  return az > 0.0f ? 1 : -1;
+  if (elapsedMs(tMs, learnSinceMs_) < kZLearnMs) {
+    return 0;
+  }
+  learnSign_ = 0;  // reported once; the caller configures it
+  return sign;
 }
 
 FlipDetector::Event FlipDetector::feed(float az, uint32_t nowMs) {

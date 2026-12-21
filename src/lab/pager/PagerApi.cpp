@@ -195,7 +195,7 @@ void handleMeter() {
     update.hasState = true;
   }
 
-  const MeterResult result = gSession->presenter.updateMeter(update, gSession->nowMs);
+  const MeterResult result = gSession->presenter.updateMeter(update, gSession->nowMs, lab::clock::epochUtc());
   switch (result.outcome) {
     case MeterOutcome::Invalid:
       sendText(400, result.reason);

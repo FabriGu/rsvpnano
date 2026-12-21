@@ -31,8 +31,7 @@ void renderCard(DisplayManager &display, const PagerSession &session, const Page
   model.inverted = model.urgent && ((nowMs / kUrgentPulseMs) & 1u) == 0;
   // Only promise more words when a tap really replays them.
   if (message.unread && !isStaticMessage(message.text)) {
-    char headline[kHeadlineBufferSize];
-    const size_t shown = cardHeadline(message.text, headline, sizeof(headline));
+    const size_t shown = cardLayout(message.text).wordsShown;
     const size_t words = countWords(message.text);
     model.moreWords = words > shown ? words - shown : 0;
   }
@@ -127,13 +126,6 @@ void draw(DisplayManager &display, const PagerSession &session, const PagerNet &
       screens::replayWord(display, word, index, presenter.replayWordCount());
       return;
     }
-    case View::Summary:
-      screens::newCount(display, presenter.summaryCount(), "WHILE DO NOT DISTURB WAS ON",
-                        link(session, net, nowMs));
-      return;
-    case View::Burst:
-      screens::newCount(display, presenter.burstCount(), "TAP FOR THE LIST", link(session, net, nowMs));
-      return;
     case View::Card:
       if (const Message *message = presenter.card()) {
         renderCard(display, session, net, *message, nowMs);

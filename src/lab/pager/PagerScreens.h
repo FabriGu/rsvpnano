@@ -49,7 +49,6 @@ void replayWord(DisplayManager &display, const char *word, size_t index, size_t 
 void meters(DisplayManager &display, const MeterBoard &board, uint32_t nowMs, const Link &link);
 // flashSide: the chosen half (0 / 1) or -1; flashOn: its blink phase.
 void ask(DisplayManager &display, const AskState &ask, uint32_t nowMs, int flashSide, bool flashOn);
-void calibrate(DisplayManager &display, bool flatNow);
 // An all-black frame, sent before the backlight goes off face-down.
 void dark(DisplayManager &display);
 

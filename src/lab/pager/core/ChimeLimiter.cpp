@@ -31,12 +31,17 @@ ChimeDecision ChimeLimiter::onMessage(bool urgent, uint32_t nowMs) {
     ++arrivalCount_;
   }
 
-  if (!hasChimed_ || elapsedMs(nowMs, lastChimeMs_) >= kChimeMinGapMs) {
-    decision.chime = true;
-    hasChimed_ = true;
-    lastChimeMs_ = nowMs;
-  }
+  decision.chime = allowChime(nowMs);
   return decision;
+}
+
+bool ChimeLimiter::allowChime(uint32_t nowMs) {
+  if (hasChimed_ && elapsedMs(nowMs, lastChimeMs_) < kChimeMinGapMs) {
+    return false;
+  }
+  hasChimed_ = true;
+  lastChimeMs_ = nowMs;
+  return true;
 }
 
 }  // namespace lab::pager

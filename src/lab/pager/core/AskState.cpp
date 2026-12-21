@@ -68,6 +68,15 @@ bool AskState::answer(int side) {
   return true;
 }
 
+float AskState::tiltProgress(uint32_t nowMs) const {
+  if (!pending() || !tiltArmed_ || tiltSide_ < 0) {
+    return 0.0f;
+  }
+  const uint32_t held = elapsedMs(nowMs, tiltSinceMs_);
+  return held >= kTiltAnswerHoldMs ? 1.0f
+                                   : static_cast<float>(held) / static_cast<float>(kTiltAnswerHoldMs);
+}
+
 void AskState::disarmTilt() {
   tiltArmed_ = false;
   tiltSide_ = -1;
