@@ -62,7 +62,7 @@ static_assert(endsWith(kNoteNotSaved, ui::kStorageError), "canonical text");
 constexpr char kNoteNoGyro[] = "NO GYRO - TIMED ONLY";
 constexpr char kNoteNoSpeaker[] = "NO SPEAKER - SEE FLASHES";
 static_assert(startsWith(kNoteNoSpeaker, ui::kNoSpeaker), "canonical text");
-constexpr uint32_t kDegradedRotateMs = 4000;
+using ui::kDegradedRotateMs;
 // ui::header fits its right text into kScreenW / 2 - kMarginX (308 px), else
 // cuts it with "...". Tiny glyphs are 5 px plus a 1 px gap, times the scale,
 // less the last gap: 25 characters at kScaleBody.

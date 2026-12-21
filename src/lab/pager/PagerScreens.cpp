@@ -22,7 +22,6 @@ using namespace lab::ui;
 namespace str = lab::pager::strings;
 
 constexpr int kGapPx = 12;             // between neighbouring fields on one row
-constexpr int kRightFieldGapPx = 18;   // before a dim right-hand field (an age, a countdown)
 constexpr int kRowInsetPx = 6;         // a meter row's text inside its band
 // Lanes and the ask halves end 4 px above the footer rule.
 constexpr int kBodyContentBottom = kBodyBottom - 4;  // 142
@@ -34,7 +33,9 @@ constexpr int kHeroStatusY = kBodyRowY0 + 50;           // 80
 constexpr int kHeroNoteY = kBodyRowY0 + 4 * kRowPitch;  // 118, the last body row
 constexpr int kLinkDotPx = 10;
 constexpr int kBodyH = kBodyBottom - kBodyTop;
-constexpr int kGlyphH = kTinyGlyphHeight;
+constexpr int kGlyphH = kTinyGlyphH;
+static_assert(kTinyGlyphHeight == kTinyGlyphH && kTinyGlyphAdvance == 6, "core tuning matches the tiny font");
+static_assert(kFooterRotateMs == kDegradedRotateMs, "one degraded rotation period");
 constexpr uint8_t kSerifPercents[] = {100, 60, 48};  // card and ask options
 constexpr uint8_t kExampleSerifPercent = 38;  // the first-run curl line
 constexpr int kReplayTrackY = 161;     // progress track y 161..166
@@ -106,7 +107,7 @@ void drawFooter(DisplayManager &d, const Ink &c, const String &left, uint16_t le
   const int rightW = tinyW(d, d.canvasFitTinyText(right, kScreenW / 2 - kMarginX, kScaleBody));
   textRight(d, right, kRightX, kFooterTextY, rightColor);
   text(d, left, kMarginX, kFooterTextY, leftColor, kScaleBody,
-       kRightX - kMarginX - (rightW > 0 ? rightW + kRightFieldGapPx : 0));
+       kRightX - kMarginX - (rightW > 0 ? rightW + kFieldGapPx : 0));
 }
 
 // A centred footer note in any colour (ui::footerNote is ink or accent only).
@@ -601,7 +602,7 @@ void ask(DisplayManager &d, const PagerSession &session, const PagerNet &net, ui
     core::formatCountdown(state.remainingSeconds(nowMs), buf, sizeof(buf));
     countdown = buf;
   }
-  const int questionW = kRightX - (countdown.isEmpty() ? 0 : tinyW(d, countdown) + kRightFieldGapPx) - kMarginX;
+  const int questionW = kRightX - (countdown.isEmpty() ? 0 : tinyW(d, countdown) + kFieldGapPx) - kMarginX;
   const size_t perLine = static_cast<size_t>(questionW / (kTinyGlyphAdvance * kScaleBody));
   const char *question = state.question();
   const size_t length = std::strlen(question);

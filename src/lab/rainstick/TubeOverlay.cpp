@@ -11,7 +11,6 @@ namespace {
 constexpr int kBoxTop = 147;     // the footer text row (150, 14 px tall) with 3 px above...
 constexpr int kBoxBottom = 166;  // ...and below, inclusive
 constexpr int kBoxPadX = 4;
-constexpr int kFieldGapPx = 18;  // between a left and a right box's text
 
 constexpr char kHint[] = "TILT TO POUR - SWIPE FOR OPTIONS";
 constexpr char kSandPaused[] = " - SAND PAUSED";
@@ -54,7 +53,7 @@ void TubeOverlay::redraw(DisplayManager &display) {
   }
   const int rightW = drawText(display, content_.right, ui::kRightX, ui::kScreenW / 2 - ui::kMarginX,
                               content_.rightColor, true);
-  const int leftMaxW = ui::kRightX - ui::kMarginX - (rightW > 0 ? rightW + kFieldGapPx : 0);
+  const int leftMaxW = ui::kRightX - ui::kMarginX - (rightW > 0 ? rightW + ui::kFieldGapPx : 0);
   drawText(display, content_.left, ui::kMarginX, leftMaxW, content_.leftColor, false);
 }
 

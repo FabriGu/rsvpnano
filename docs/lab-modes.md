@@ -151,7 +151,7 @@ audio, the gyro and Wi-Fi on every way out of a mode.
 | Lab > Rainstick | | `lab::audio` (own synth) | accelerometer | - | - |
 | Lab > Bar Crawl | | `lab::sound` | accelerometer | - | - |
 | Lab > Light Brush | | `lab::sound` | accelerometer + gyro | - | - |
-| Lab > Pager | desk display: folding message cards, up to five coding-agent / job lanes (`barpush.sh hook`), yes/no asks | `lab::sound` | accelerometer | station, HTTP port 80, mDNS `rsvp-bar` | `/inbox`, `/config/pager.conf` |
+| Lab > Pager | | `lab::sound` | accelerometer | station, HTTP port 80, mDNS `rsvp-bar` | `/inbox`, `/config/pager.conf` |
 | Lab > Keepsakes | | `lab::sound` | - | - | `/keepsakes` |
 | Lab > Motion check | | - | accelerometer + gyro | - | - |
 | Standby, "Quotes" | Keepsake face | - | - | - | `/keepsakes` (read) |
@@ -162,9 +162,10 @@ audio, the gyro and Wi-Fi on every way out of a mode.
   every start, so neither inherits the other's.
 - Pager and Companion Sync both serve port 80; Pager closes its server, mDNS
   and the radio in `exit()`, and Sync cannot be reached without leaving it.
-- Memory, rev1 (rev2 is the same): RAM 115,680 of 327,680 bytes static
-  (35.3%; 83,476 before the Lab), flash 2,464,677 of 6,553,600 (37.6%;
-  2,330,633 before). Static RAM by mode: Pager 16.9 KB, Light Brush 5.6 KB,
+- Memory, rev1 (rev2 is the same): RAM 116,800 of 327,680 bytes static
+  (35.6%; 115,680 in the first Lab build, 83,476 before the Lab), flash
+  2,484,301 of 6,553,600 (37.9%; 2,464,677 first Lab build, 2,330,633
+  before). Static RAM by mode, measured on the first Lab build: Pager 16.9 KB, Light Brush 5.6 KB,
   Bar Crawl 4.8 KB, Rainstick 1.4 KB, Keepsakes 0.9 KB, foundation 2.5 KB; it
   is resident whether or not the mode is opened. Rainstick also takes 42 KB of
   internal heap while open and says `OUT OF MEMORY` on screen if it cannot.

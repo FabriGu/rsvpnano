@@ -12,7 +12,6 @@ namespace {
 
 using namespace text;
 
-constexpr uint32_t kRotateMs = 4000;  // title footer: hint and degraded notes
 constexpr uint16_t kHintRuns = 3;     // the run footer teaches until this many runs
 
 // Footer and header redraws compare these fields directly.
@@ -118,7 +117,7 @@ FooterInfo BarCrawlMode::footerInfo(uint32_t nowMs) const {
     info.noteProblem = noteProblem_;
   }
   if (screen_ == Screen::Title) {
-    // The hint, then each degraded state, every kRotateMs, silently.
+    // The hint, then each degraded state, every ui::kDegradedRotateMs, silently.
     const char *rotation[3] = {titleDone() ? kHintPractice : kHintStart, nullptr, nullptr};
     uint32_t count = 1;
     if (!soundOk_) {
@@ -127,7 +126,7 @@ FooterInfo BarCrawlMode::footerInfo(uint32_t nowMs) const {
     if (titleDay_ == kNoDay) {
       rotation[count++] = kNoteNoClock;
     }
-    const uint32_t pick = (nowMs / kRotateMs) % count;
+    const uint32_t pick = (nowMs / ui::kDegradedRotateMs) % count;
     info.left = rotation[pick];
     info.leftAccent = pick > 0;
   } else if (screen_ == Screen::Result) {

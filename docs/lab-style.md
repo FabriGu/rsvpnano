@@ -38,7 +38,7 @@ The reader is the reference. A Lab screen is one of three kinds:
 - Header right: the mode's status (link dot, DND, DAILY or PRACTICE, IMU OK) in dim, ink or accent. With no status, `header()` draws the battery label in themeFooter exactly where renderMenu puts it, so a mode that names itself shows the same corner on its menu and on its canvas.
 - A game title screen may instead centre its name at scale 4 at y 8.
 - Footer left: a hint in dim, written "<GESTURE> TO <VERB>", or passive metadata (title, date, source) in themeFooter, as the reader footer does. Footer right: a counter or age ("7/31", "2M AGO") in dim.
-- `ui::footerNote` replaces the whole footer row with centred text. Confirmation: ink, `kNoteMs` = 1200. Problem: accent, `kProblemNoteMs` = 2500. A note about an open window lasts as long as the window (Keepsake KEPT stays up for the 3 s swap window). Reader-side notes (`showFooterNote`) render in ink.
+- `ui::footerNote` replaces the whole footer row with centred text. Confirmation: ink, `kNoteMs` = 1200. Problem: accent, `kProblemNoteMs` = 2500. A note about an open window lasts as long as the window (Keepsake KEPT stays up for the 3 s swap window). Reader-side notes (`showFooterNote`) render in ink, or in accent when `urgent` (a problem).
 
 ## 4. Palette (theme getters only; `blend()` for tints)
 
@@ -90,7 +90,7 @@ Sine unless noted; amplitude 0.5, urgent 0.8, tick 0.4.
 ## 7. Empty, degraded and fatal (`ui::notice`, `LabText.h`)
 
 - Empty (nothing yet): notice layout. Ink headline saying what is missing ("NOTHING KEPT YET"), dim detail with the how ("SHAKE WHILE READING TO KEEP A SENTENCE"), dim action ("SWIPE UP OR DOWN FOR OPTIONS").
-- Degraded (works without X) never blocks: one accent note in the footer or at header right, the canonical text + " - " + the consequence ("NO SPEAKER - WATCH THE FLASHES"). Rotate several every 4 s, silently. Every degraded state is visible: no log-only failures (such as Keepsake's silent beep).
+- Degraded (works without X) never blocks: one accent note in the footer or at header right, the canonical text + " - " + the consequence ("NO SPEAKER - WATCH THE FLASHES"). Rotate several every 4 s, silently. Every degraded state is visible: no log-only failures (a silent Keepsake capture cue is reported at the deck header).
 - Fatal (cannot run): notice layout with an accent headline from the canonical set (`kNoMotionSensor`, `kNoSpeaker`, `kNoSdCard`, `kClockNotSet`, `kOutOfMemory`, `kStorageError`), a dim detail with the consequence and a dim action naming the fix or the exit (`kFixClock`, `kBackToLab`). Tap or BOOT returns to the Lab list. Only a failure in the middle of a session closes the mode by itself, after 2500 ms, with `kLeaving` in the detail.
 - Formats (`core/LabFormat.h`): seconds "41.2 S", durations "45S" "2M" "3H", countdowns under an hour "M:SS", ages "NOW" "2M AGO", dates ISO "2026-12-20", percent "43%".
 
