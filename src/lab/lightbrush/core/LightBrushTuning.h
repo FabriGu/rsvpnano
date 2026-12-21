@@ -116,6 +116,11 @@ constexpr uint32_t kTimedMs = 3000;
 // After Go the slit stays black this long before column 0, so the sweep is
 // under way when the picture starts.
 constexpr uint32_t kTimedLeadInMs = 500;
+// The lead-in is dark at kDarkBacklightPercent too; the backlight comes up this
+// long before column 0, the same head start a gyro sweep gets from its start
+// hold.
+constexpr uint32_t kTimedBacklightLeadMs = kStartHoldMs;
+static_assert(kTimedBacklightLeadMs < kTimedLeadInMs, "the lead-in must start dark");
 // Timed passes repeat without a touch; this many in a row and the mode goes
 // back to setup so a forgotten bar does not paint all night.
 constexpr uint8_t kTimedMaxPasses = 10;

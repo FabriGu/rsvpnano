@@ -11,6 +11,8 @@
 #include "lab/lightbrush/LightBrushSettings.h"
 #include "lab/lightbrush/core/PaintPlan.h"
 #include "lab/lightbrush/core/TextStrip.h"
+#include "lab/ui/LabText.h"
+#include "lab/ui/LabUi.h"
 
 // The two Light Brush screens that are not armed: SETUP (a canvas: header, a
 // live preview of the strip, what the take will be, how the last one went)
@@ -30,19 +32,48 @@ enum OptionRow : size_t {
   OptBack,
 };
 
+// Compile-time checks that a note keeps the canonical words of LabText.h.
+constexpr bool startsWith(const char *text, const char *prefix) {
+  for (; *prefix != '\0'; ++text, ++prefix) {
+    if (*text != *prefix) {
+      return false;
+    }
+  }
+  return true;
+}
+constexpr size_t textLength(const char *text) {
+  size_t length = 0;
+  while (text[length] != '\0') {
+    ++length;
+  }
+  return length;
+}
+constexpr bool endsWith(const char *text, const char *suffix) {
+  return textLength(text) >= textLength(suffix) && startsWith(text + textLength(text) - textLength(suffix), suffix);
+}
+
 // Footer notes on the setup screen.
 constexpr char kNoteNotSaved[] = "NOT SAVED - STORAGE ERROR";
 constexpr char kNoteKeyboardFailed[] = "KEYBOARD FAILED";
 constexpr char kNoteEmptyText[] = "EMPTY TEXT - KEPT THE OLD ONE";
-// Degraded states, at header right (rotating every kDegradedRotateMs).
+static_assert(endsWith(kNoteNotSaved, ui::kStorageError), "canonical text");
+// Degraded states, at header right (rotating every kDegradedRotateMs): the
+// canonical text, then the consequence.
 constexpr char kNoteNoGyro[] = "NO GYRO - TIMED ONLY";
-constexpr char kNoteNoSpeaker[] = "NO SPEAKER - WATCH THE FLASHES";  // ui::kNoSpeaker + consequence
+constexpr char kNoteNoSpeaker[] = "NO SPEAKER - SEE FLASHES";
+static_assert(startsWith(kNoteNoSpeaker, ui::kNoSpeaker), "canonical text");
 constexpr uint32_t kDegradedRotateMs = 4000;
+// ui::header fits its right text into kScreenW / 2 - kMarginX (308 px), else
+// cuts it with "...". Tiny glyphs are 5 px plus a 1 px gap, times the scale,
+// less the last gap: 25 characters at kScaleBody.
+constexpr size_t kHeaderNoteMaxChars =
+    static_cast<size_t>((ui::kScreenW / 2 - ui::kMarginX + ui::kScaleBody) / (6 * ui::kScaleBody));
+static_assert(kHeaderNoteMaxChars == 25, "header right width");
 static_assert(core::tinyTextOk(kNoteNotSaved), "tiny font");
 static_assert(core::tinyTextOk(kNoteKeyboardFailed), "tiny font");
 static_assert(core::tinyTextOk(kNoteEmptyText), "tiny font");
-static_assert(core::tinyTextOk(kNoteNoGyro), "tiny font");
-static_assert(core::tinyTextOk(kNoteNoSpeaker), "tiny font");
+static_assert(core::tinyTextOk(kNoteNoGyro, kHeaderNoteMaxChars), "tiny font, fits the header");
+static_assert(core::tinyTextOk(kNoteNoSpeaker, kHeaderNoteMaxChars), "tiny font, fits the header");
 
 // Everything the setup screen shows.
 struct SetupView {

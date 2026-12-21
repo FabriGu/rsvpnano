@@ -98,9 +98,9 @@ class LightBrushMode final : public Mode {
     }
     if (armed()) {
       const bool ready = phase_ == Phase::Ready;
-      const bool candidate = ready && tracker_.waiting() && std::fabs(tracker_.yawRateDps()) >= kStartRateDps;
+      const bool lit = ready && tracker_.painting() && !tracker_.darkLeadIn(micros());
       slit_.backlight(host.display(),
-                      backlightFor(phase_ == Phase::Countdown, ready && tracker_.painting(), candidate));
+                      backlightFor(phase_ == Phase::Countdown, lit, ready && tracker_.startCandidate()));
     }
   }
 
@@ -168,18 +168,20 @@ class LightBrushMode final : public Mode {
   }
 
   void onTextEntry(Host &host, const String &value, bool committed) override {
-    if (!committed) {
-      return;  // back on the options list; the framework repaints it
-    }
+    // Either way a new screen: the framework repaints it on the next loop.
     const uint32_t now = millis();
+    tapGuard_.screenChanged(now);
+    touch_.cancel();
+    if (!committed) {
+      return;  // back on the options list
+    }
     const TextResult result = applyText(settings_, host.prefs(), value);
     if (result != TextResult::Saved) {
       setNote(setup_, result == TextResult::Empty ? kNoteEmptyText : kNoteNotSaved,
               result == TextResult::NotSaved, now);
     }
     buildStrip();
-    phase_ = Phase::Setup;  // the framework repaints on the next loop
-    tapGuard_.screenChanged(now);
+    phase_ = Phase::Setup;
   }
 
  private:
@@ -271,7 +273,8 @@ class LightBrushMode final : public Mode {
     // Restarts a reset chip; a missing gyro stays missing (WYSIWYG pace).
     const bool hadGyro = setup_.gyroOk;
     setup_.gyroOk = hadGyro && BrushMotion::startGyro(imuOk_);
-    if (hadGyro && !setup_.gyroOk) {
+    // Refused only when the take needed it; a chosen Timed pace goes ahead.
+    if (hadGyro && !setup_.gyroOk && settings_.pace == Pace::Gyro) {
       Serial.println("[lab-brush] gyro refused at arm: timed pace only");
       cue(core::Cue::Refused);
       refresh(host);  // now says NO GYRO and TIMED

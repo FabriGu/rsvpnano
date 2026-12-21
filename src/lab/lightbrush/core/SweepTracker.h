@@ -111,6 +111,16 @@ class SweepTracker {
   // A pass that put light in the photo.
   bool painted() const { return state_ == SweepState::Completed || state_ == SweepState::Stalled; }
 
+  // Gyro pace, waiting: a sweep fast enough, and the required way, is being
+  // timed for kStartHoldMs. Exactly the rule that starts a pass, so motion
+  // the wrong way (the carry-back before a repeat take) never counts.
+  bool startCandidate() const { return state_ == SweepState::Waiting && candidateActive_; }
+  // Timed pace: still in the dark lead-in, with more than
+  // kTimedBacklightLeadMs before column 0 lights.
+  bool darkLeadIn(uint32_t nowUs) const {
+    return timed_ && state_ == SweepState::Painting &&
+           static_cast<int32_t>(startUs_ - nowUs) > static_cast<int32_t>(kTimedBacklightLeadMs * 1000u);
+  }
   float yawRateDps() const { return yawRate_; }
   float yawDeg() const { return yaw_; }             // signed, since painting started
   // The pass's direction: the sign of the sweep that started it (or the one

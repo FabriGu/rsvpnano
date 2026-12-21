@@ -32,24 +32,26 @@ LIGHT BRUSH                                   NO GYRO - TIMED ONLY
 +------------------------------------------------------------------+
 |        [ the strip, exactly as the photo will read it ]          |
 +------------------------------------------------------------------+
-              TEXT  SWING 29 DEG  GYRO
-     GOOD  2.1 S  29 DEG  29/29 COLS  TAKE 3
+              TEXT  TIMED 3 S  YOUR RIGHT TO LEFT
+          TIMED  3.0 S  29/29 COLS  TAKE 3
 TAP TO PAINT - SWIPE UP FOR OPTIONS                             1/4
 ```
 
 - **Preview**: the strip on a black panel, column 0 on the left, row 0 on top,
-  1 to 8 px cells with a dark line between rows. It is built when the mode
+  5 to 8 px cells with a 1 px dark line between rows. It is built when the mode
   opens and whenever the source, text or colour changes, never at arm, so what
   you see is what paints (a Comet only changes when it is rebuilt).
 - **Info line**: the source and the take. Gyro pace: `SWING <S> DEG`, the
   swing the picture is spread over (1 degree per column, 1.5 with Width:
-  Wide, clamped to 20-90). Timed pace: `TIMED 3 S  YOUR RIGHT TO LEFT`, the way
-  to walk the bar from behind it (`YOUR LEFT TO RIGHT` with Mirror on).
+  Wide, clamped to 20-90; Rainbow and Comet are 60 columns, so 60 or 90).
+  Timed pace: `TIMED 3 S  YOUR RIGHT TO LEFT`, the way to walk the bar from
+  behind it. It is the same with Mirror on: Mirror reverses the column order,
+  never the walk.
 - **Result line**: before the first take the camera hint, then the last take
   (see "After a take") or a problem.
 - **Header right**: degraded states in red, `NO GYRO - TIMED ONLY` and
-  `NO SPEAKER - WATCH THE FLASHES`, every 4 s in turn if both apply; otherwise
-  the battery label.
+  `NO SPEAKER - SEE FLASHES` (the countdown and the slit flashes still show),
+  every 4 s in turn if both apply; otherwise the battery label.
 
 | Gesture | Does |
 |---|---|
@@ -65,10 +67,10 @@ TAP TO PAINT - SWIPE UP FOR OPTIONS                             1/4
 | Text | opens the keyboard; up to 15 characters, upper case. Saving a text also switches the source to Text |
 | Pace | Gyro, or Timed 3 s. `Timed (no gyro)` when the gyro did not start |
 | Colour | White, or Rainbow by column (Text only) |
-| Width | Normal (1 degree per column) or Wide (1.5) |
+| Width | Normal (1 degree per column) or Wide (1.5). The swing stops at 90 degrees, so Wide adds little to a text near 15 characters |
 | Slit | Thin (16 px) or Wide (48 px) |
 | Latency | 0, 15, 30, 45, 60 ms: how far ahead of the gyro the slit draws |
-| Mirror | swaps the column order (the fix if the photo reads backwards) |
+| Mirror | reverses the column order, so the photo is mirrored in either pace (the fix if the camera or app mirrors it) |
 | Flip top end | swaps which end of the bar is the top of the picture |
 | Back | to Setup (so does BOOT) |
 
@@ -87,7 +89,8 @@ The screen is black and stays black; follow the sound.
      Either direction works: the order flips itself so the photo reads left
      to right.
    - Timed pace: the slit stays dark for half a second, then paints for 3 s.
-     Walk the bar your right to left (camera-left to camera-right).
+     Walk the bar your right to left (camera-left to camera-right), with
+     Mirror on or off.
 3. **The verdict**, one cue per take:
 
 | Cue | Take |
@@ -102,11 +105,17 @@ the first one** starts a take, so carrying the bar back does not paint. Not
 steady within 15 s: buzz, back to Setup. Timed pace waits a second and counts
 down again; after 10 takes in a row it returns to Setup. "Ready" lasts 15 s
 from its note; twitches too small to be a sweep neither paint nor extend it.
+If it runs out after at least one take, that is the end of the session, not
+a fault: two equal notes (the Done cue), back to Setup, and the result line
+keeps the last take. With no take yet it is `NO SWEEP` and the low buzz.
 
 While armed, touch is ignored, BOOT or PWR tap stops (a tick) and returns to
 Setup, and BOOT hold does nothing, so a tight grip cannot send the bar to
 standby mid-sweep. The backlight is full only during the countdown, while
-painting and from the moment a sweep starts; otherwise it is at 1%.
+the slit paints, and from the moment a sweep that may start a take begins
+(on a repeat take only one in the first take's direction, so the carry-back
+stays dark). The timed half-second lead-in is dark too, until 50 ms before
+column 0 (`kTimedBacklightLeadMs`). Otherwise it is at 1%.
 
 ## Solo recipe
 
@@ -155,9 +164,15 @@ rolls to the low end.
      was even; the dotted green line shows single columns; the 7 rows show as
      separate dots (`kRowGapPx`).
    - too dim or too thin: Slit: Wide.
-2. **Test card, Gyro**, sweeping both ways. The yellow block must stay at the
-   left both times. If it flips with the direction, `kCameraYawSign` is wrong:
-   change it to -1 (Mirror only hides that for one direction).
+2. **Test card, Gyro**, sweeping both ways, with Mirror as step 1 left it.
+   The yellow block must stay at the left both times.
+   - At the **right both times**, while step 1 came out right:
+     `kCameraYawSign` is wrong. Change it to -1. (Mirror would also flip
+     both gyro photos, but it would then mirror the timed ones, so fix the
+     sign.)
+   - It **changes side with the direction**: the column order is not being
+     applied per pass. That is a bug, not the sign; note the `dir` in the
+     serial lines and report it.
 3. **Latency.** Text in Gyro pace, a fast sweep and a slow one, for each of
    Options > Latency 0, 15, 30, 45, 60 ms. Keep the value where letters do not
    lean or smear with speed (match photos by `lat` in the serial line), and
@@ -190,7 +205,8 @@ HARDWARE", in this order.
 
 Design limits below that section: `kMaxTextChars` 15 (89 columns),
 `kMaxStripColumns` 120, `kSweepDegMin`/`kSweepDegMax` 20/90, `kMaxColumnsPerSec`
-60, `kTimedMs` 3000, `kTimedLeadInMs` 500, `kArmTimeoutMs` 15000,
+60, `kTimedMs` 3000, `kTimedLeadInMs` 500, `kTimedBacklightLeadMs` 50,
+`kArmTimeoutMs` 15000,
 `kRearmStillMs` 1000, `kTimedMaxPasses` 10, `kGripInsetPx` 120.
 
 ## How it works

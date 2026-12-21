@@ -14,12 +14,12 @@ namespace {
 
 constexpr char kTitle[] = "LIGHT BRUSH";
 constexpr char kFooterHint[] = "TAP TO PAINT - SWIPE UP FOR OPTIONS";
+// Always this way: Mirror reverses the column order, not the walk, so it
+// mirrors the photo in either pace.
 constexpr char kTimedDirection[] = "YOUR RIGHT TO LEFT";
-constexpr char kTimedDirectionMirrored[] = "YOUR LEFT TO RIGHT";
 static_assert(core::tinyTextOk(kTitle), "tiny font");
 static_assert(core::tinyTextOk(kFooterHint), "tiny font");
 static_assert(core::tinyTextOk(kTimedDirection), "tiny font");
-static_assert(core::tinyTextOk(kTimedDirectionMirrored), "tiny font");
 
 // The preview: a panel-off rect in body rows 0..2, the strip centred in it.
 constexpr int kPreviewTop = ui::bodyRowY(0);           // 30
@@ -60,8 +60,7 @@ void drawInfo(DisplayManager &d, const SetupView &view) {
                   std::lround(sweepDegFor(view.strip->columns, settings.wide)));
   } else {
     std::snprintf(line, sizeof(line), "%s  TIMED %lu S  %s", sourceName(settings.source),
-                  static_cast<unsigned long>(kTimedMs / 1000),
-                  settings.mirror ? kTimedDirectionMirrored : kTimedDirection);
+                  static_cast<unsigned long>(kTimedMs / 1000), kTimedDirection);
   }
   ui::textCentered(d, line, kInfoY, d.themeWord());
 }

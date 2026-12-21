@@ -18,12 +18,15 @@ constexpr uint16_t kTestCardStart = rgb565(255, 255, 0);
 constexpr uint16_t kTestCardMid = rgb565(0, 96, 255);
 constexpr uint16_t kTestCardBase = rgb565(0, 255, 0);
 
-constexpr int kPatternColumns = 120;      // RAINBOW and COMET
+// RAINBOW and COMET: 60 degrees at Width Normal, 90 at Wide (kSweepDegMax).
+constexpr int kPatternColumns = 60;
 constexpr int kTestCardColumns = 61;      // ticks on 0, 10, ... 60
 constexpr int kTestCardTickEvery = 10;
 constexpr int kTestCardStartColumns = 3;  // solid block that marks the left of the photo
 constexpr int kCometHeadColumns = 6;
 static_assert(kPatternColumns <= kMaxStripColumns, "patterns must fit the strip");
+static_assert(sweepDegFor(kPatternColumns, false) < sweepDegFor(kPatternColumns, true),
+              "Width must change the pattern swing");
 
 // Fully saturated colour for a hue in degrees (any value; wraps).
 uint16_t hueColor(float hueDeg);

@@ -837,6 +837,58 @@ void test_repeat_take_ignores_the_return_swing() {
   assertInOrderOnce(result.lit, kHelloColumns);
 }
 
+// The backlight's start candidate is the tracker's own: on a repeat take a
+// fast carry-back the wrong way never raises it.
+void test_start_candidate_follows_the_required_direction() {
+  SweepParams params = paramsFor(kHelloColumns);
+  params.requiredDirection = 1;
+  SweepTracker repeat;
+  repeat.beginGyro(params, Vec3{}, kWorldDown, 0);
+  uint32_t tUs = 0;
+  for (; tUs < 400000; tUs += 10000) {
+    repeat.feedGyro(0.0f, 0.0f, -80.0f, tUs);  // the return swing
+    TEST_ASSERT_FALSE_MESSAGE(repeat.startCandidate(), "candidate on the return swing");
+    TEST_ASSERT_TRUE(repeat.waiting());
+  }
+  repeat.feedGyro(0.0f, 0.0f, 45.0f, tUs);
+  TEST_ASSERT_TRUE(repeat.startCandidate());
+  for (tUs += 10000; repeat.waiting(); tUs += 10000) {
+    repeat.feedGyro(0.0f, 0.0f, 45.0f, tUs);
+  }
+  TEST_ASSERT_TRUE(repeat.painting());
+  TEST_ASSERT_FALSE(repeat.startCandidate());  // painting has its own backlight
+
+  // A first take starts either way, so either way is a candidate.
+  params.requiredDirection = 0;
+  SweepTracker first;
+  first.beginGyro(params, Vec3{}, kWorldDown, 0);
+  first.feedGyro(0.0f, 0.0f, -80.0f, 0);
+  TEST_ASSERT_TRUE(first.startCandidate());
+  first.feedGyro(0.0f, 0.0f, 10.0f, 10000);  // below kStartRateDps
+  TEST_ASSERT_FALSE(first.startCandidate());
+}
+
+// The timed lead-in is dark until kTimedBacklightLeadMs before column 0.
+void test_timed_lead_in_is_dark_until_just_before_column_zero() {
+  const uint32_t beginUs = 5000;
+  const uint32_t columnZeroUs = beginUs + kTimedLeadInMs * 1000u;
+  const uint32_t raiseUs = columnZeroUs - kTimedBacklightLeadMs * 1000u;
+  SweepTracker timed;
+  timed.beginTimed(paramsFor(kHelloColumns), kTimedMs, beginUs);
+  TEST_ASSERT_TRUE(timed.painting());
+  TEST_ASSERT_TRUE(timed.darkLeadIn(beginUs));
+  TEST_ASSERT_TRUE(timed.darkLeadIn(raiseUs - 1));
+  TEST_ASSERT_FALSE(timed.darkLeadIn(raiseUs));
+  timed.tick(raiseUs);
+  TEST_ASSERT_FALSE(timed.command().lit);  // backlight up, slit still black
+  TEST_ASSERT_FALSE(timed.darkLeadIn(columnZeroUs));
+  TEST_ASSERT_FALSE(timed.darkLeadIn(columnZeroUs + 1000000));
+
+  SweepTracker gyro;
+  gyro.beginGyro(paramsFor(kHelloColumns), Vec3{}, kWorldDown, 0);
+  TEST_ASSERT_FALSE(gyro.darkLeadIn(0));
+}
+
 void test_timed_pace_walks_the_columns_after_the_lead_in() {
   const uint32_t beginUs = 5000;
   const uint32_t leadInUs = kTimedLeadInMs * 1000u;
@@ -1391,6 +1443,8 @@ int main(int, char **) {
   RUN_TEST(test_twitch_is_a_false_start_not_a_pass);
   RUN_TEST(test_false_starts_do_not_extend_the_arm_timeout);
   RUN_TEST(test_repeat_take_ignores_the_return_swing);
+  RUN_TEST(test_start_candidate_follows_the_required_direction);
+  RUN_TEST(test_timed_lead_in_is_dark_until_just_before_column_zero);
   RUN_TEST(test_timed_pace_walks_the_columns_after_the_lead_in);
   RUN_TEST(test_column_pacer_caps_rate_and_follows_flush_time);
   RUN_TEST(test_redraw_due_is_change_and_pacer);
