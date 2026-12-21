@@ -3,14 +3,13 @@
 #include <cstring>
 
 #include "lab/core/ClockMath.h"
+#include "lab/core/TinyText.h"
 #include "lab/keepsake/core/StorageText.h"
 
 namespace lab::keepsake {
 
 namespace {
 
-constexpr char kEllipsis[] = "...";
-constexpr size_t kEllipsisLength = 3;
 constexpr char kSourceSeparator[] = " -- ";
 constexpr size_t kSourceSeparatorLength = 4;
 constexpr size_t kTsvFieldCount = 7;
@@ -500,21 +499,55 @@ size_t firstQuoteWord(const char *text, char *out, size_t outSize) {
   return length;
 }
 
+namespace {
+
+// The ASCII a Latin-1 letter (0xC0-0xFF) is drawn as, or nullptr. The storage
+// encoding keeps these bytes as Latin-1, except 0xD7 and 0xF7 (T and t with
+// stroke), which fold to T.
+const char *latinFold(unsigned char byte) {
+  if (byte == 0xDF) return "SS";
+  if (byte == 0xFF) return "Y";
+  if (byte == 0xD7 || byte == 0xF7) return "T";
+  if (byte >= 0xE0) {
+    byte = static_cast<unsigned char>(byte - 0x20);  // lower case folds the same way
+  }
+  if (byte >= 0xC0 && byte <= 0xC5) return "A";
+  if (byte == 0xC7) return "C";
+  if (byte >= 0xC8 && byte <= 0xCB) return "E";
+  if (byte >= 0xCC && byte <= 0xCF) return "I";
+  if (byte == 0xD1) return "N";
+  if ((byte >= 0xD2 && byte <= 0xD6) || byte == 0xD8) return "O";
+  if (byte >= 0xD9 && byte <= 0xDC) return "U";
+  if (byte == 0xDD) return "Y";
+  return nullptr;
+}
+
+}  // namespace
+
 size_t tinyLabel(const char *in, char *out, size_t outSize) {
   if (out == nullptr || outSize == 0) {
     return 0;
   }
-  size_t written = 0;
-  for (const char *c = (in == nullptr ? "" : in); *c != '\0' && written + 1 < outSize; ++c) {
-    const unsigned char byte = static_cast<unsigned char>(*c);
-    if (byte >= 0x80 || isStorageLetterByte(byte)) {
-      out[written++] = '?';  // one byte is one character in the storage encoding
+  Out label(out, outSize);
+  for (const char *c = (in == nullptr ? "" : in); *c != '\0'; ++c) {
+    unsigned char byte = static_cast<unsigned char>(*c);
+    if (byte >= 'a' && byte <= 'z') {
+      byte = static_cast<unsigned char>(byte - 'a' + 'A');
+    }
+    const char *folded = byte >= 0xC0 ? latinFold(byte) : nullptr;
+    if (folded != nullptr) {
+      label.put(folded);
+    } else if (isControl(byte) || byte == 0xA0) {
+      label.put(' ');  // a control character, or a no-break space
     } else {
-      out[written++] = isControl(byte) ? ' ' : static_cast<char>(byte);
+      // One byte is one character. The font draws an apostrophe; isTinyGlyph
+      // rejects it only to keep it out of fixed UI strings, and book text is
+      // full of them.
+      const char glyph = static_cast<char>(byte);
+      label.put(glyph == '\'' || core::isTinyGlyph(glyph) ? glyph : '?');
     }
   }
-  out[written] = '\0';
-  return written;
+  return label.length();
 }
 
 size_t keptNote(const char *prefix, const char *text, size_t maxChars, char *out, size_t outSize) {
@@ -522,7 +555,8 @@ size_t keptNote(const char *prefix, const char *text, size_t maxChars, char *out
     return 0;
   }
   const size_t limit = maxChars < outSize - 1 ? maxChars : outSize - 1;
-  Out note(out, limit + 1);  // cannot write more than `limit` characters
+  char words[kKeptNoteMaxChars + 1];
+  Out note(words, (limit < kKeptNoteMaxChars ? limit : kKeptNoteMaxChars) + 1);
   note.put(prefix == nullptr ? "" : prefix);
   const size_t prefixLength = note.length();
   bool dropped = false;
@@ -540,8 +574,7 @@ size_t keptNote(const char *prefix, const char *text, size_t maxChars, char *out
       note.put(' ');
     }
     for (const char *letter = c; letter < end; ++letter) {
-      const unsigned char byte = static_cast<unsigned char>(*letter);
-      note.put((byte >= 0x80 || isStorageLetterByte(byte)) ? '?' : static_cast<char>(byte));
+      note.put(*letter);
     }
     c = skipSpaces(end);
   }
@@ -551,7 +584,8 @@ size_t keptNote(const char *prefix, const char *text, size_t maxChars, char *out
     }
     note.put(kEllipsis);  // does not fit after an over-long prefix: Out drops it
   }
-  return note.length();
+  // Folding can lengthen a word (sharp s to SS): cut back to the limit.
+  return tinyLabel(words, out, limit + 1);
 }
 
 // ---------------------------------------------------------------------------

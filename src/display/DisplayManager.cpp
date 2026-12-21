@@ -263,13 +263,15 @@ bool shouldDrawInvertedGlyph(char c) {
 // The ticker view shows progress, never the note, so its status stays grey.
 DisplayManager::ReaderChrome withoutNote(DisplayManager::ReaderChrome chrome) {
   chrome.statusIsNote = false;
+  chrome.statusIsUrgent = false;
   return chrome;
 }
 
 String readerChromeKey(const DisplayManager::ReaderChrome &chrome) {
   return String(chrome.showBattery ? 1 : 0) + String(chrome.showChapter ? 1 : 0) +
          String(chrome.showProgress ? 1 : 0) +
-         String(chrome.showPreviousSentenceHint ? 1 : 0) + String(chrome.statusIsNote ? 1 : 0);
+         String(chrome.showPreviousSentenceHint ? 1 : 0) + String(chrome.statusIsNote ? 1 : 0) +
+         String(chrome.statusIsUrgent ? 1 : 0);
 }
 
 int baseGlyphHeightForTypeface(DisplayManager::ReaderTypeface typeface) {
@@ -1630,7 +1632,9 @@ void DisplayManager::drawFooter(const String &chapterLabel, const String &status
     const int rightX =
         std::max(kReaderChromeMarginX, kDisplayWidth - kReaderChromeMarginX - statusWidth);
     maxChapterWidth = std::max(0, rightX - kReaderChromeMarginX - 18);
-    drawTinyTextAt(status, rightX, y, chrome.statusIsNote ? wordColor() : footerColor(), kTinyScale);
+    const uint16_t statusColor =
+        !chrome.statusIsNote ? footerColor() : (chrome.statusIsUrgent ? focusColor() : wordColor());
+    drawTinyTextAt(status, rightX, y, statusColor, kTinyScale);
   }
 
   if (chrome.showChapter) {

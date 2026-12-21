@@ -72,8 +72,11 @@ closes the mode without calling `onTextEntry`.
 - `lab::keepsakeReaderHook()`: `update()` runs every loop while the reader is
   paused or playing; `onReaderLeave()` runs when the reader is left for a menu,
   standby, sleep or power off. `ReaderHookHost` offers word access,
-  `seekAndReplay`, `showFooterNote` (shown even while playing), `cancelTouch`
+  `seekAndReplay`, `showFooterNote(text, ms, urgent)` (shown even while
+  playing; `urgent` draws it in the accent colour), `cancelTouch`
   and `cue(core::Cue)` (a palette cue at Lab Volume, blocking for its length).
+- Companion Sync serves `GET /api/keepsakes` (read-only): every
+  `/keepsakes/*.md` streamed as one Markdown file, linked from its page.
 - `lab::keepsakeStandbyFace()`: Settings > Display > Screensaver cycles Life,
   Maze, Voronoi, **Quotes**, Screen off. `begin()` returning `false` falls back
   to Life.
@@ -115,7 +118,7 @@ namespace `lab::core` or `lab::<pick>`, and has a host test in
 | `lb_text`, `lb_src`, `lb_pace`, `lb_lat` | string, uchar x3 | Light Brush: text, source, pace, latency step |
 | `lb_color`, `lb_slit`, `lb_wide`, `lb_mirror`, `lb_flip` | bool | Light Brush: rainbow, wide slit, wide pitch, mirror, flip top end |
 | `pg_zsign` | char | Pager: which way is face up, learned when it lies flat and still for 5 s after a screen-up tap; `Face-down: learn again` in its list clears it; Auto-start is `lab_boot` = `pager` |
-| `ks_on`, `ks_knock`, `ks_snd`, `ks_o_path`, `ks_o_idx`, `ks_d_path`, `ks_d_idx`, `ks_j_idx` | | Keepsakes: switches and the return point |
+| `ks_on`, `ks_knock`, `ks_snd`, `ks_ret`, `ks_tip` | | Keepsakes: switches, the return point (one blob), the one-time tip shown |
 
 Every key above is distinct, at most 15 characters, and none starts with a
 prefix the rest of the firmware uses. A new mode takes a new prefix.
@@ -144,12 +147,12 @@ audio, the gyro and Wi-Fi on every way out of a mode.
 
 | Where | Who | Speaker | Motion sensor | Wi-Fi | SD |
 |---|---|---|---|---|---|
-| Reader | Keepsake capture (reader hook) | `lab::sound::cueBlocking` (Confirm) | accelerometer | - | `/keepsakes` |
+| Reader | Keepsake capture (reader hook) | `lab::sound` (blocking cues via `ReaderHookHost::cue`) | accelerometer | - | `/keepsakes` |
 | Lab > Rainstick | | `lab::audio` (own synth) | accelerometer | - | - |
 | Lab > Bar Crawl | | `lab::sound` | accelerometer | - | - |
 | Lab > Light Brush | | `lab::sound` | accelerometer + gyro | - | - |
 | Lab > Pager | desk display: folding message cards, up to five coding-agent / job lanes (`barpush.sh hook`), yes/no asks | `lab::sound` | accelerometer | station, HTTP port 80, mDNS `rsvp-bar` | `/inbox`, `/config/pager.conf` |
-| Lab > Keepsakes | | - | - | - | `/keepsakes` |
+| Lab > Keepsakes | | `lab::sound` | - | - | `/keepsakes` |
 | Lab > Motion check | | - | accelerometer + gyro | - | - |
 | Standby, "Quotes" | Keepsake face | - | - | - | `/keepsakes` (read) |
 

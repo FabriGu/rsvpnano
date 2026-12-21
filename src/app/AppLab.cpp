@@ -284,7 +284,7 @@ public:
         app_.renderActiveReader(nowMs);
     }
 
-    void showFooterNote(const String& text, uint32_t durationMs) override {
+    void showFooterNote(const String& text, uint32_t durationMs, bool urgent) override {
         if (app_.state_ != AppState::Paused && app_.state_ != AppState::Playing) {
             return;
         }
@@ -292,6 +292,7 @@ public:
         app_.labFooterNote_ = text;
         app_.labFooterNoteUntilMs_ = nowMs + durationMs;
         app_.labFooterNoteVisible_ = !text.isEmpty() && durationMs > 0;
+        app_.labFooterNoteUrgent_ = urgent;
         app_.renderActiveReader(nowMs);
     }
 

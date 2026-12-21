@@ -7,7 +7,8 @@ before trusting it.
 Highlights for a one-word-at-a-time reader. When a sentence lands, give the bar
 a quick shake (or, on a stand, knock twice next to it). The sentence is saved to
 the SD card with its book, chapter, position and date, and the reader replays
-it so you can see what was kept. A second shake swaps to the sentence before.
+it so you can see what was kept. A second shake swaps to the sentence before;
+a third one undoes the keep.
 
 Framework contract: [../lab-modes.md](../lab-modes.md). Code: `src/lab/keepsake/`
 (Arduino-free logic in `core/`, tested by `test/test_lab_keepsake/`).
@@ -18,9 +19,10 @@ Framework contract: [../lab-modes.md](../lab-modes.md). Code: `src/lab/keepsake/
 
 | You do | It does |
 |---|---|
-| Shake the bar, 4 quick swings | Keeps the sentence, beeps once, replays it, footer says `KEPT - SHAKE AGAIN FOR PREVIOUS` |
-| Shake again within 3 s of the replay starting | Swaps the keep to the sentence before it and replays that |
-| Knock twice on the desk or stand (bar untouched and still for 2 s) | Same as a shake |
+| Shake the bar, 4 quick swings | Keeps the sentence, Confirm cue, replays it, footer says `KEPT - SHAKE AGAIN FOR PREVIOUS` for 3 s |
+| Shake again within 3 s | Swaps the keep to the sentence before it (Confirm cue), replays that, `KEPT THE ONE BEFORE - SHAKE TO UNDO`; the 3 s start again |
+| Shake a third time within those 3 s | Undo: nothing is written, Tick cue, `NOT KEPT`, no replay |
+| Knock twice on the desk or stand (bar untouched and still for 2 s) | Same as a shake (the notes say `KNOCK`) |
 
 - It listens only while the reader is playing, or paused with a button or
   touch in the last 10 s. A device paused in a bag goes deaf.
@@ -36,10 +38,19 @@ Framework contract: [../lab-modes.md](../lab-modes.md). Code: `src/lab/keepsake/
   is already under way when the window ends holds the write back for up to
   `kSwapGraceMs` (0.8 s).
 - One long shake is one keep: stop for a third of a second, then shake again
-  to swap. Once the bar has rested, the second shake is heard at once (the
-  shake detector's own 1.5 s dead time is cleared at rest).
+  to swap. The rest (`RestGate`, under 0.6 g for 300 ms) is the only dead
+  time; the shake and knock detectors have none of their own.
+- **Cues** (Keep sound, `ks_snd`; `lab::sound` palette at Lab Volume): Confirm
+  for a keep and a swap, Tick for an undo, Refused when a keep is turned down
+  (`ALREADY KEPT`, `TOO MANY KEEPS`, `DEMO TEXT`, `NO EARLIER SENTENCE`,
+  `NOTHING TO KEEP HERE`), Error when the write fails. With no speaker the
+  deck header says `NO SPEAKER - WATCH THE NOTE`. The reader-side cue
+  blocks while it plays, so playing, every cue is followed by a restart of
+  the current word's time (the KEPT replay, or the word on screen when
+  nothing moves): the reader never skips words to catch up.
 
-Footer notes you may see instead:
+Footer notes you may see instead (problems are in the accent colour and stay
+2.5 s, `ui::kProblemNoteMs`; the rest are ink for 1.2 s):
 
 | Note | Meaning |
 |---|---|
@@ -47,46 +58,76 @@ Footer notes you may see instead:
 | `NOT SAVED - DEMO TEXT` | the built-in demo text is loaded, not a book |
 | `NO SD CARD` | no card; nothing written |
 | `TOO MANY KEEPS - WAIT A MINUTE` | more than 3 keeps in a minute: further ones are dropped for 60 s |
-| `NO EARLIER SENTENCE` | second shake at the first sentence of the book |
+| `NO EARLIER SENTENCE` | second shake at the first sentence of the book: the first keep stands, and the note stays up for a fresh 3 s window, until it is written (a third shake still undoes it) |
 | `KEEP NOT SAVED - SD CARD ERROR` | the card refused the write (details on Serial, `[keepsake]`) |
 | `KEPT - MARKDOWN FILE NOT WRITTEN` | the keep is in the index, the `.md` export failed |
 | `LAST KEEP NOT SAVED - ...` / `LAST KEEP: MARKDOWN FILE NOT WRITTEN` | the keep was written while you were leaving the reader and it failed; shown the next time the reader or the deck opens |
+| `NOTHING TO KEEP HERE` | no sentence around the word |
+| `KEEP FAILED - OUT OF MEMORY` | the keep buffers could not be allocated |
 | `NO MOTION SENSOR - SHAKE TO KEEP OFF` | IMU not found (once per boot) |
 | `MOTION SENSOR STOPPED - SHAKE TO KEEP OFF` | IMU stopped answering for 3 s |
 
 ### The deck (Lab > Keepsakes)
 
-One quote per card, newest first, then imported quotes.
+One quote per card, newest first, then imported quotes. Header: `KEEPSAKES`
+and, on the right, the battery, or a warning: `NO MOTION SENSOR - CAPTURE OFF`
+and `NO SPEAKER - WATCH THE NOTE` (accent, taking turns every 4 s when both
+apply), or `CAPTURE OFF` (dim, Shake to keep switched off). Footer: title,
+chapter, percent and date on the left (the title is shortened first, then the
+date dropped), `7/31` on the right.
 
 | Gesture | Does |
 |---|---|
 | Swipe left / right | next / previous card (wraps) |
 | Swipe up / down | options: Shake to keep, Knock to keep, Keep sound, Back |
-| Tap | open the book at that sentence, paused |
-| Hold 0.8 s | `TAP TO DELETE - SWIPE TO CANCEL` (goes away by itself after 6 s) |
-| BOOT / PWR | Lab list / main menu |
+| Tap | open the book at that sentence, paused (`OPENING BOOK` while it loads) |
+| Hold 0.8 s | an accent meter fills along the bottom from 0.2 s; then the quote dims and `TAP TO DELETE - SWIPE TO CANCEL` (gone by itself after 6 s); after the tap, `DELETED` |
+| BOOT / PWR | options: back to the deck; deck: Lab list / main menu |
 
-- **Jump and return.** Before a tap opens a book, the place you were reading
-  is stored. The deck's first card then reads `RETURN TO MY PLACE`; tapping it
-  puts the other book's old place back, reopens yours, and forgets the point.
-  Hold that card to forget the point without moving. Rules
-  (`core/ReturnPoint`, host-tested):
-  - A second jump while you are still peeking keeps the *first* origin.
-  - **An old place is never put back over a newer one.** A book counts as
-    "still where the jump left it" only within `kReturnNearWords` (2000 words)
-    of the keep. Read on further than that and the book is left where you are;
-    it is not rewound, by a return or by a later jump.
-  - Your own book reopens at its newest saved place, not at the stored word,
-    if you went back to it through the Books menu and read on.
-  - If you went home some other way and then tap another keep, the return
-    point starts over from where you are now.
-  - Keep and old place in the *same* book, and you have read on past the
-    2000 words: the card asks `YOU READ ON - TAP TO GO BACK ANYWAY` first.
+- **Card fit by area.** The quote is fitted into the 120 px body
+  (`kCardAreaHeight`) at the largest of 60/48/38/30 percent whose lines fit
+  both the width and the height: 3 lines at 60%, 4 at 38%, 5 at 30% with the
+  reader serif. Cards show up to 60 words (`kCardMaxWords`); `...` is added
+  only when even 30% overflows (`core/CardLayout`, host-tested).
+- **Jump and return.** Before a tap opens a book, a return point is stored
+  (one preferences blob, `ks_ret`): the book, word and percent you were on,
+  the keep's book with its saved place, and the keep's word. A new jump
+  overwrites it. The deck's first card then reads `BACK TO MY PLACE`,
+  `<TITLE> - 37%`, `TAP TO GO BACK - HOLD TO FORGET`. Tapping it:
+  1. puts the keep's book back to its old place, silently, only if it is
+     another book and you have not read on in it (still within
+     `kReturnNearWords`, 2000 words, of the keep);
+  2. reopens your book at the stored word;
+  3. forgets the point.
+  If your book cannot be opened the point is kept and the footer says
+  `BOOK NOT FOUND - HOLD TO FORGET` (or `BOOK CHANGED`); nothing is rolled
+  back. Hold the card and tap to forget it (`FORGOTTEN`).
 - `BOOK NOT FOUND` / `BOOK CHANGED - NOTHING MOVED`: the file is gone, or the
-  word at the stored position is no longer the first word of the quote.
-- Imported quotes cannot be deleted or opened; edit `quotes.txt`.
-- **Shake to keep is the master switch** (`ks_on`). With it off, knocking is
-  off too; the options list says so.
+  word at the stored position is no longer the first word of the quote. The
+  return point is put back as it was (or removed, if there was none).
+- Imported quotes cannot be deleted or opened; a tap says
+  `IMPORTED QUOTE - NO BOOK TO OPEN`, a hold `IMPORTED QUOTE - EDIT QUOTES.TXT`.
+- **Shake to keep is the master switch** (`ks_on`). Toggling Knock while it is
+  off says `NEEDS SHAKE TO KEEP`; a switch that cannot be saved says
+  `NOT SAVED - STORAGE ERROR`. Toggles need a deliberate tap.
+- Empty deck: `NOTHING KEPT YET` / `SHAKE WHILE READING TO KEEP A SENTENCE` /
+  `SWIPE UP OR DOWN FOR OPTIONS`, with `ON A STAND: KNOCK TWICE` in the footer
+  when knocking can work.
+- No card, an unreadable index or no memory: a notice (`NO SD CARD`,
+  `STORAGE ERROR`, `OUT OF MEMORY`); a tap or BOOT goes to the Lab list.
+- The first time the deck opens with keeps, the footer says once
+  `SCREENSAVER > QUOTES SHOWS YOUR KEEPS` (`ks_tip`).
+
+### Getting keeps off the device
+
+Export over Wi-Fi. With Companion Sync on, `GET /api/keepsakes` streams
+every `/keepsakes/*.md` as one Markdown file (read-only; `503 no sd card`
+without a card, an empty `200` when there are no keeps yet). The sync page
+links it as "Keepsakes (Markdown)".
+
+```
+curl http://<device-ip>/api/keepsakes > keeps.md
+```
 
 ### Quotes screensaver
 
@@ -132,10 +173,9 @@ With no card or no short quotes it falls back to Life.
 |---|---|---|---|
 | `ks_on` | bool | true | capture while reading (master switch) |
 | `ks_knock` | bool | true | double knock also keeps |
-| `ks_snd` | bool | true | one beep per keep |
-| `ks_o_path`, `ks_o_idx` | string, uint | none | return point: the book and word you were on |
-| `ks_d_path`, `ks_d_idx` | string, uint | none | the book the jump opened and its saved place before the jump |
-| `ks_j_idx` | uint | none | the word the jump opened that book at (missing: nothing is put back on return) |
+| `ks_snd` | bool | true | Keep sound: the cues |
+| `ks_ret` | bytes | none | the return point (`core/ReturnPoint.h`, versioned; a blob of another size or version is ignored). The older `ks_o_path`, `ks_o_idx`, `ks_d_path`, `ks_d_idx`, `ks_j_idx` keys are removed on the first save or clear |
+| `ks_tip` | bool | false | the one-time screensaver tip has been shown |
 
 ## Tuning pass (first flash)
 
@@ -143,7 +183,7 @@ Every constant is in `src/lab/keepsake/core/KeepsakeTuning.h`. Do Lab > Motion
 check first (see `docs/lab-modes.md`); its HP bar has a tick at 1.2 g, the
 shake threshold used here. After changing a constant run
 `pio test -e native_test`: the walking, jogging, set-down and knock cases run
-against the shipped values.
+against the shipped values (the tests check behaviour, not the numbers).
 
 1. **Shake while seated.** Read at your usual WPM and keep ten sentences.
    - Shakes missed: lower `kShake` peak (1.2 g) toward 1.0, or crossings 4 to 3.
@@ -163,8 +203,19 @@ against the shipped values.
      `kKnockPeakG` at some sample, lasts at most `kKnockMaxWidthMs` and then
      stays quiet for `kKnockSettleMs` (40 ms). The rise may take several
      samples and the ring-down may dip and come back; both are host-tested.
-   - Knocks seen but not paired: widen `kKnockGapMinMs`/`kKnockGapMaxMs`
-     (150-400 ms), or `kKnockMaxWidthMs` (60 ms) if your stand rings.
+   - Each rejected knock candidate prints one Serial line,
+     `[keepsake] knock rejected: <REASON>`:
+
+     | Reason | Symptom | Constant |
+     |---|---|---|
+     | `TOO WIDE` | the stand rings, or it was a shove | `kKnockMaxWidthMs` (60 ms) |
+     | `TOO SOFT` | knocks too gentle for the stand | `kKnockPeakG` (0.5 g) |
+     | `GAP SHORT` | the two knocks came faster than allowed | `kKnockGapMinMs` (150 ms) |
+     | `GAP LONG` | a single knock, or a slow pair | `kKnockGapMaxMs` (400 ms) |
+     | `THIRD KNOCK` | a third knock right after the pair | `kKnockQuietMs` (200 ms) |
+     | `NO QUIET AFTER` | the desk kept moving after the pair | `kKnockQuietMs`, `kKnockQuietG` (0.12 g) |
+     | `NO QUIET BEFORE` | the knock came out of other activity | `kKnockQuietMs`, `kKnockQuietG` |
+     | `NOT STILL` | the bar moved within the last 2 s | `kStandStillMs` (2 s), `kStandStillToleranceG` (0.05 g) |
    - Keeps when you only put a cup down: raise `kKnockPeakG` or `kKnockQuietMs`.
    - Tapping the glass must never keep (`kKnockInputGuardMs`).
 4. **Does the kept sentence match what you meant?** At your usual WPM, shake as
@@ -180,17 +231,17 @@ against the shipped values.
      after the window. Raise `kSwapWindowMs` (3 s) or `kSwapGraceMs` (0.8 s).
    - Thumb off, then shake keeps the wrong sentence: `kPauseToGestureMs` (1 s)
      is how long after playback stops a shake still refers to it.
-5. **Look and feel.** Card text size (`kCardScalePercents`), screensaver
-   brightness (`kFaceTextAlpha`), beep on or off (`ks_snd`; the beep is the
-   reader's own, at its usual loud level).
+5. **Look and feel.** Card text size (`kCardScalePercents`, `kCardAreaHeight`),
+   screensaver brightness (`kFaceTextAlpha`), cues on or off (`ks_snd`; they
+   play at Lab Volume).
 
 ## Red-team mitigations (where each one lives)
 
 | Failure | Mitigation | Code |
 |---|---|---|
 | Wrong sentence: the shake lags the eye | anchor on shake **onset** minus 350 ms, plus the new-sentence rule | `core/SentencePicker` |
-| No way to know or fix what was kept | the replay is the confirmation (paused: the note names the sentence); a second shake swaps to the previous sentence | `KeepsakeCapture`, `keptNote` |
-| The correcting shake is not heard, or lands after the window | detectors re-armed once the bar rests; window timed from the replay; a shake in progress holds the write | `core/KeepGestures` |
+| No way to know or fix what was kept | the replay is the confirmation (paused: the note names the sentence); a second shake swaps to the previous sentence, a third undoes | `KeepsakeCapture`, `keptNote`, `core/SwapWindow` |
+| The correcting shake is not heard, or lands after the window | no detector dead time, only the rest; window timed from the replay; a shake in progress holds the write | `core/KeepGestures` |
 | Thumb lifted before the shake: paused rule picks the next sentence | a gesture within 1 s of playback stopping follows the playing rule | `gestureFollowsPlayback` |
 | Fires in a bag or pocket | armed only while playing or within 10 s of an input; a keep is not an input | `KeepGuard::armed` |
 | Walking and jogging trigger it | 4 alternating swings over 1.2 g, 50-140 ms apart: gaits fail the gap test at any strength | `kShake`, host tests |
@@ -199,13 +250,13 @@ against the shipped values.
 | Cannot shake a bar on a stand | double knock, only when the bar has been still for 2 s | `core/KnockDetector` |
 | Double tap on the glass reads as a knock | a knock pair with any button or touch around it is ignored | `kKnockInputGuardMs` |
 | Finger on the glass scrubs during a shake | `cancelTouch()` first | `KeepsakeCapture::onGesture` |
-| Replay skips its first words | `seekAndReplay` restarts word timing; the beep happens before it; timing is restarted again after the SD write | `KeepsakeCapture::confirm`, `flushPending` |
+| Replay skips its first words | `seekAndReplay` restarts word timing; the cue plays before it; timing is restarted again after the SD write | `KeepsakeCapture`, `flushPending` |
 | Unbounded sentence scan stalls the reader | at most 80 words examined each way | `sentenceAround`, host test |
 | Deleted quote survives in the Markdown | the `.md` is regenerated from the index | `KeepsakeStore::remove` |
 | Power loss corrupts the index | line counts only with its newline; append repairs a cut tail; delete goes through `index.tmp` with recovery | `LineReader`, `KeepsakeStore` |
 | File handle held across USB transfer or sleep | every operation is open-work-close | `KeepsakeStore` |
 | Jump loses your place | return point stored before the jump, in preferences | `core/ReturnPoint`, `KeepsakeMode` |
-| A stale return point rewinds a book you have read on in | a book is only put back while it is within 2000 words of where the jump left it; same-book returns ask first | `planReturn`, `planJump`, `returnNeedsConfirm` |
+| A stale return point rewinds a book you have read on in | the other book is only put back while it is within 2000 words of where the jump left it | `returnRestoresDest` |
 | Accented and Czech/Hungarian letters lost or garbled | storage bytes kept in the index; Markdown converted to UTF-8; `quotes.txt` converted from UTF-8 | `core/StorageText`, `KeepsakeStore` |
 | A failed write on leaving the reader goes unseen | held and shown by the next reader or deck screen | `KeepsakeStore::noteUnreported` |
 | Jump into an edited book lands on the wrong text | the word at the stored position must be the quote's first word | `openBookAt(..., firstWord, ...)` |
@@ -227,7 +278,8 @@ against the shipped values.
   index.
 - "Read on since the jump" is judged by distance (2000 words), not by time:
   reading less than that in the opened book and returning still rewinds it,
-  which is what a peek wants. A failed-write note held for the next screen is
+  which is what a peek wants. A jump from inside a peek (deck, another keep,
+  without going back) stores the peeked book as the new origin. A failed-write note held for the next screen is
   lost if the device powers off first (it is on Serial).
 - `.md` files written before the UTF-8 change hold storage bytes for accented
   letters; delete the file and it is rebuilt in UTF-8 on the next delete, or

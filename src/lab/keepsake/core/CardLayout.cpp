@@ -2,20 +2,25 @@
 
 #include <cstring>
 
+#include "lab/keepsake/core/KeepsakeFormat.h"
+
 namespace lab::keepsake {
 
 namespace {
 
-constexpr char kEllipsisTail[] = " ...";
-constexpr size_t kEllipsisTailLength = 4;
+constexpr size_t kEllipsisTailLength = kEllipsisLength + 1;  // " ..."
 
-// Wraps greedily. With `forceFit`, text that would need a fourth line is cut
-// (truncated) and an overlong single word is accepted on a line of its own.
-bool wrap(const char *text, uint8_t scalePercent, int maxWidthPx, MeasureFn measure, void *ctx,
-          bool forceFit, CardLayout &out) {
+// Wraps greedily. With `forceFit`, text that would need one line more than
+// maxLines is cut (truncated) and an overlong single word is accepted on a line
+// of its own.
+bool wrap(const char *text, uint8_t scalePercent, int maxWidthPx, size_t maxLines, MeasureFn measure,
+          void *ctx, bool forceFit, CardLayout &out) {
   out = CardLayout{};
   out.scalePercent = scalePercent;
-  if (text == nullptr || measure == nullptr) {
+  if (maxLines > kCardLinesCap) {
+    maxLines = kCardLinesCap;
+  }
+  if (text == nullptr || measure == nullptr || maxLines == 0) {
     return false;
   }
 
@@ -43,7 +48,7 @@ bool wrap(const char *text, uint8_t scalePercent, int maxWidthPx, MeasureFn meas
       return false;  // one word wider than the card
     } else {
       // Close this line; the word opens the next one.
-      if (out.lineCount == kCardMaxLines - 1) {
+      if (out.lineCount + 1 >= maxLines) {
         // No next line to open.
         if (!forceFit) {
           return false;
@@ -77,7 +82,8 @@ bool wrap(const char *text, uint8_t scalePercent, int maxWidthPx, MeasureFn meas
     char probe[kCardLineMaxBytes + kEllipsisTailLength + 1];
     while (last.length > 0) {
       std::memcpy(probe, text + last.start, last.length);
-      std::memcpy(probe + last.length, kEllipsisTail, kEllipsisTailLength);
+      probe[last.length] = ' ';
+      std::memcpy(probe + last.length + 1, kEllipsis, kEllipsisTailLength - 1);
       if (measure(ctx, probe, last.length + kEllipsisTailLength, scalePercent) <= maxWidthPx) {
         break;
       }
@@ -99,19 +105,39 @@ bool wrap(const char *text, uint8_t scalePercent, int maxWidthPx, MeasureFn meas
 
 }  // namespace
 
-bool wrapCard(const char *text, uint8_t scalePercent, int maxWidthPx, MeasureFn measure, void *ctx,
-              CardLayout &out) {
-  return wrap(text, scalePercent, maxWidthPx, measure, ctx, false, out);
+size_t linesThatFit(int heightPx, int lineHeightPx) {
+  if (heightPx <= 0 || lineHeightPx <= 0) {
+    return 0;
+  }
+  const size_t lines = static_cast<size_t>((heightPx + kCardLineGapPx) / (lineHeightPx + kCardLineGapPx));
+  return lines < kCardLinesCap ? lines : kCardLinesCap;
 }
 
-CardLayout layoutCard(const char *text, int maxWidthPx, MeasureFn measure, void *ctx) {
+bool wrapCard(const char *text, uint8_t scalePercent, int maxWidthPx, size_t maxLines,
+              MeasureFn measure, void *ctx, CardLayout &out) {
+  return wrap(text, scalePercent, maxWidthPx, maxLines, measure, ctx, false, out);
+}
+
+CardLayout layoutCard(const char *text, const CardBox &box, MeasureFn measure,
+                      LineHeightFn lineHeight, void *ctx) {
   CardLayout layout;
   for (size_t i = 0; i < kCardScaleCount; ++i) {
-    if (wrapCard(text, kCardScalePercents[i], maxWidthPx, measure, ctx, layout)) {
-      return layout;
+    const uint8_t scale = kCardScalePercents[i];
+    size_t limit = linesThatFit(box.heightPx, lineHeight == nullptr ? 0 : lineHeight(ctx, scale));
+    if (limit > box.maxLines) {
+      limit = box.maxLines;
+    }
+    if (wrap(text, scale, box.widthPx, limit, measure, ctx, false, layout)) {
+      break;
+    }
+    if (i + 1 == kCardScaleCount) {
+      // Not even the smallest scale holds it all: cut it there (one line at least).
+      wrap(text, scale, box.widthPx, limit == 0 ? 1 : limit, measure, ctx, true, layout);
     }
   }
-  wrap(text, kCardScalePercents[kCardScaleCount - 1], maxWidthPx, measure, ctx, true, layout);
+  layout.lineHeight = lineHeight == nullptr ? 0 : lineHeight(ctx, layout.scalePercent);
+  const int lines = layout.lineCount;
+  layout.height = lines == 0 ? 0 : lines * layout.lineHeight + (lines - 1) * kCardLineGapPx;
   return layout;
 }
 

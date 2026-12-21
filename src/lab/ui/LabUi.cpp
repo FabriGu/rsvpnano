@@ -7,7 +7,6 @@ namespace lab::ui {
 
 namespace {
 
-constexpr int kTinyGlyphH = 7;
 constexpr int kRulerClearHalf = 14;
 constexpr int kRulerCentreHalf = 10;  // 21 px centre tick
 constexpr int kRulerTickHalf = 7;     // 15 px ticks

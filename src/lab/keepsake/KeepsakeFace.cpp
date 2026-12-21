@@ -6,6 +6,7 @@
 #include "lab/keepsake/KeepsakeDraw.h"
 #include "lab/keepsake/KeepsakeStore.h"
 #include "lab/keepsake/core/KeepsakeFormat.h"
+#include "lab/ui/LabUi.h"
 
 namespace lab::keepsake {
 
@@ -81,12 +82,17 @@ void KeepsakeFace::draw(Host &host) {
   const int height = display.canvasHeight();
   const int textWidth = kCardTextWidthPx - 2 * kFaceShiftXPx;
 
-  const QuoteBlock block = measureQuote(display, quote.text.c_str(), textWidth);
+  CardBox box;
+  box.widthPx = textWidth;
+  box.heightPx = height;
+  box.maxLines = kFaceMaxLines;
+  const CardLayout block = measureQuote(display, quote.text.c_str(), box);
   String source;
   if (!quote.source.isEmpty()) {
-    source = fitTiny((String("- ") + quote.source).c_str(), textWidth, kTinyScale);
+    source = display.canvasFitTinyText(tinyString((String("- ") + quote.source).c_str()), textWidth,
+                                       ui::kScaleBody);
   }
-  const int sourceHeight = source.isEmpty() ? 0 : kSourceGapPx + kTinyHeightPx * kTinyScale;
+  const int sourceHeight = source.isEmpty() ? 0 : kSourceGapPx + ui::kTinyGlyphH * ui::kScaleBody;
   const int total = block.height + sourceHeight;
 
   // A small random offset per quote, kept on screen.
@@ -104,9 +110,9 @@ void KeepsakeFace::draw(Host &host) {
   display.canvasClear();
   drawQuote(display, quote.text.c_str(), block, centerX, top, display.blend(display.themeWord(), kFaceTextAlpha));
   if (!source.isEmpty()) {
-    const int sourceWidth = display.canvasTinyTextWidth(source, kTinyScale);
+    const int sourceWidth = display.canvasTinyTextWidth(source, ui::kScaleBody);
     display.canvasTinyText(source, centerX - sourceWidth / 2, top + block.height + kSourceGapPx,
-                           display.blend(display.themeWord(), kFaceSourceAlpha), kTinyScale);
+                           display.blend(display.themeWord(), kFaceSourceAlpha), ui::kScaleBody);
   }
   display.canvasFlush();
 }

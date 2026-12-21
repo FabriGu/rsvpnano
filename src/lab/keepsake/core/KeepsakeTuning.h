@@ -25,9 +25,8 @@ constexpr core::ShakeConfig kShake = {
     50,    // minGapMs
     140,   // maxGapMs
     600,   // windowMs
-    1500,  // refractoryMs
+    0,     // refractoryMs: none; RestGate (KeepGestures) is the one dead time
     500,   // gravityTauMs
-    0.0f,  // suspectG (unused)
 };
 
 // --- Double knock (bar on a stand or desk) ----------------------------------
@@ -44,7 +43,6 @@ constexpr float kKnockQuietG = 0.12f;           // "nothing is happening" level
 constexpr uint32_t kKnockQuietMs = 200;         // quiet needed before and after the pair
 constexpr uint32_t kKnockGravityTauMs = 500;
 constexpr float kKnockGravityClampG = 0.2f;     // a knock may not drag "down" with it
-constexpr uint32_t kKnockRefractoryMs = 1500;
 constexpr uint32_t kKnockStaleGapMs = 500;      // sample hole that voids the filter state
 // A tap on the glass (double tap locks play) is also two knocks. A knock pair
 // only counts when no button or touch arrived from this long before its first
@@ -56,8 +54,9 @@ constexpr size_t kBurstMaxKeeps = 3;           // keeps allowed inside the windo
 constexpr uint32_t kBurstWindowMs = 60000;
 constexpr uint32_t kBurstLockoutMs = 60000;    // further keeps are dropped this long
 constexpr size_t kDuplicateMemory = 4;         // recent keeps checked for "ALREADY KEPT"
-// After a keep the bar must come to rest before another gesture counts, so one
-// long shake is one keep and not a keep plus a swap.
+// After every recognised gesture (keep, swap, undo or refusal) the bar must come
+// to rest before another one counts, so one long shake is one keep and not a
+// keep plus a swap. This is the only dead time: the detectors have none.
 constexpr float kRestLevelG = 0.6f;            // high-passed level that still counts as shaking
 constexpr uint32_t kRestMs = 300;              // this long under it is "at rest"
 
@@ -70,10 +69,9 @@ constexpr size_t kMaxSentenceScanWords = 80;   // words examined each way, never
 constexpr size_t kTrimWordsEachSide = 40;      // kept around the anchor of an overlong sentence
 
 // --- Capture feedback --------------------------------------------------------
-constexpr uint32_t kNoteMs = 1200;             // footer note after a keep
-constexpr uint32_t kPausedNoteMs = 2500;       // paused: the note names the sentence, so it stays longer
-constexpr uint32_t kErrorNoteMs = 2500;        // footer note for something that went wrong
-constexpr uint32_t kSwapWindowMs = 3000;       // second shake swaps to the previous sentence
+// Note lengths are lab::ui's (kNoteMs, kProblemNoteMs). The KEPT note stays up
+// for the whole window: when it goes, the keep has been written.
+constexpr uint32_t kSwapWindowMs = 3000;       // second gesture swaps, a third undoes
 // The pending keep is not written while a shake or knock is still forming at
 // the end of the window; this is the longest that can hold the write back.
 constexpr uint32_t kSwapGraceMs = 800;
@@ -99,13 +97,14 @@ constexpr size_t kMaxFileTitleChars = 48;      // "<this>.md"
 // --- Deck --------------------------------------------------------------------
 constexpr uint8_t kCardScalePercents[] = {60, 48, 38, 30};  // largest that fits wins
 constexpr size_t kCardScaleCount = sizeof(kCardScalePercents) / sizeof(kCardScalePercents[0]);
-constexpr size_t kCardMaxLines = 3;
-constexpr int kCardTextWidthPx = 616;
-constexpr size_t kCardMaxWords = 30;           // longer quotes are cut on the card only
-constexpr uint32_t kDeleteHoldMs = 800;
-constexpr uint32_t kConfirmTimeoutMs = 6000;   // an unanswered delete prompt goes away
-constexpr uint32_t kCardMessageMs = 2500;
-// "RETURN TO MY PLACE" puts a book's old place back only while that book is
+// The quote fills the body band (y 26..146, docs/lab-style.md): at each scale
+// as many lines as fit in this height, at most kCardLinesCap.
+constexpr int kCardAreaHeight = 120;           // = ui::kBodyBottom - ui::kBodyTop (asserted)
+constexpr int kCardLineGapPx = 4;
+constexpr size_t kCardLinesCap = 8;            // the layout's line buffer
+constexpr int kCardTextWidthPx = 616;          // = ui::kScreenW - 2 * ui::kMarginX (asserted)
+constexpr size_t kCardMaxWords = 60;           // bounds the work; cut with "..." only if 30% overflows
+// "BACK TO MY PLACE" puts a book's old place back only while that book is
 // still within this many words of where the jump opened it. Further than that
 // the reader has read on, and the newer place is the one to keep. About five
 // minutes of reading: enough to re-read the passage around a keep.
@@ -114,6 +113,7 @@ constexpr uint32_t kReturnNearWords = 2000;
 // --- Quotes standby face ------------------------------------------------------
 constexpr size_t kFaceMaxQuotes = 64;
 constexpr size_t kFaceMaxWords = 25;
+constexpr size_t kFaceMaxLines = 3;            // a glance, not a page
 constexpr uint32_t kQuoteDwellMs = 300000;     // five minutes per quote
 constexpr uint8_t kFaceTextAlpha = 120;        // of 255, blended toward the background
 constexpr uint8_t kFaceSourceAlpha = 72;

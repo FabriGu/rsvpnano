@@ -103,7 +103,7 @@ ul{padding-left:20px}code{background:var(--soft);border-radius:4px;padding:1px 4
 <label>Book file</label><input id="bookFileInput" type="file" accept=".rsvp,.txt,.epub">
 <p><button class="primary" id="uploadBookButton">Upload book</button></p>
 </div>
-<div class="card"><h2>Reader</h2><div id="infoBox" class="muted">No reader info yet.</div><p><button id="refreshBooksButton">Refresh books</button></p></div>
+<div class="card"><h2>Reader</h2><div id="infoBox" class="muted">No reader info yet.</div><p><button id="refreshBooksButton">Refresh books</button></p><p><a class="button" href="/api/keepsakes">Keepsakes (Markdown)</a></p></div>
 </div>
 <div class="card"><h2>Books</h2><div id="booksList" class="muted">Loading...</div></div>
 </section>
@@ -267,6 +267,43 @@ String displayNameForPath(const String &path) {
     return path;
   }
   return path.substring(separator + 1);
+}
+
+// GET /api/keepsakes: every /keepsakes/*.md (Lab > Keepsakes, already UTF-8)
+// in directory order, joined by a blank line. Chunked, one small buffer at a
+// time: nothing is built in RAM. Read-only.
+void sendKeepsakes(WebServer &server) {
+  if (Board::Storage::cardType() == Board::Storage::CardType::None) {
+    server.send(503, "text/plain", "no sd card");
+    return;
+  }
+  File dir = Board::Storage::filesystem().open("/keepsakes");
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/markdown; charset=utf-8", "");
+  char buffer[512];
+  bool any = false;
+  char last = '\n';
+  for (File entry = (dir && dir.isDirectory()) ? dir.openNextFile() : File(); entry;
+       entry = dir.openNextFile()) {
+    String name = String(entry.name());
+    name.toLowerCase();
+    if (!entry.isDirectory() && name.endsWith(".md")) {
+      if (any) {
+        server.sendContent(last == '\n' ? "\n" : "\n\n");  // a blank line between files
+      }
+      any = true;
+      for (int read = entry.read(reinterpret_cast<uint8_t *>(buffer), sizeof(buffer)); read > 0;
+           read = entry.read(reinterpret_cast<uint8_t *>(buffer), sizeof(buffer))) {
+        server.sendContent(buffer, static_cast<size_t>(read));
+        last = buffer[read - 1];
+      }
+    }
+    entry.close();
+  }
+  if (dir) {
+    dir.close();
+  }
+  server.sendContent("");  // ends the chunked response
 }
 
 String relativeLibraryName(const String &path) {
@@ -704,6 +741,7 @@ bool CompanionSyncManager::startServer() {
   server_.on("/api/wifi", HTTP_DELETE, handleWifiStatic);
   server_.on("/api/rss-feeds", HTTP_GET, handleRssFeedsStatic);
   server_.on("/api/rss-feeds", HTTP_PUT, handleRssFeedsStatic);
+  server_.on("/api/keepsakes", HTTP_GET, [this]() { sendKeepsakes(server_); });
   server_.onNotFound(handleNotFoundStatic);
   server_.begin();
   serverStarted_ = true;

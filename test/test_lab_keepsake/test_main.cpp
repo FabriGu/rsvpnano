@@ -19,12 +19,13 @@
 #include "lab/keepsake/core/SentencePicker.h"
 #include "lab/keepsake/core/ShuffleBag.h"
 #include "lab/keepsake/core/StorageText.h"
+#include "lab/keepsake/core/SwapWindow.h"
 #include "text/LatinText.h"  // the reader's own table, to check ours against
 
-// Host self-check for the Keepsakes core (see the pick spec and
-// docs/lab/keepsake.md). Everything here runs the shipped constants from
-// KeepsakeTuning.h, so retuning a threshold re-runs the walking, jogging and
-// set-down cases against the new value.
+// Host self-check for the Keepsakes core (docs/lab/keepsake.md). Everything
+// here runs the shipped constants from KeepsakeTuning.h, so retuning a
+// threshold re-runs the walking, jogging, set-down and knock cases against the
+// new value. The tests check behaviour, never the constants themselves.
 
 using lab::core::ShakeDetector;
 using namespace lab::keepsake;
@@ -239,6 +240,10 @@ int measureFixed(void *ctx, const char *, size_t length, uint8_t scalePercent) {
   return static_cast<int>(length) * 10 * scalePercent / 30;
 }
 
+// Line height of the fake font: 0.6 px per percent, rounded up (36 px at 60%,
+// 18 px at 30%). The reader serif is about this tall.
+int lineHeightFixed(void *, uint8_t scalePercent) { return (scalePercent * 6 + 9) / 10; }
+
 std::string lineOf(const char *text, const CardLine &line) {
   return std::string(text + line.start, line.length);
 }
@@ -289,21 +294,11 @@ void tearDown() {}
 // Shake: the shipped configuration (kShake)
 // ===========================================================================
 
-void test_shake_config_is_the_spec() {
-  TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.2f, kShake.peakG);
-  TEST_ASSERT_EQUAL_UINT8(4, kShake.crossings);
-  TEST_ASSERT_EQUAL_UINT16(50, kShake.minGapMs);
-  TEST_ASSERT_EQUAL_UINT16(140, kShake.maxGapMs);
-  TEST_ASSERT_EQUAL_UINT16(600, kShake.windowMs);
-  TEST_ASSERT_EQUAL_UINT16(1500, kShake.refractoryMs);
-  TEST_ASSERT_EQUAL_UINT16(500, kShake.gravityTauMs);
-}
-
 void test_shake_accepts_deliberate_5hz_shake() {
   ShakeDetector detector(kShake);
   const uint32_t t = settleShake(detector, 0, 1000);
   uint32_t firedMs = 0;
-  TEST_ASSERT_EQUAL_INT(1, feedSine(detector, t, 1000, 5.0f, 2.0f, 0, 0, &firedMs));
+  TEST_ASSERT_EQUAL_INT(1, feedSine(detector, t, 600, 5.0f, 2.0f, 0, 0, &firedMs));
   // The onset is the first crossing, well before the detection.
   TEST_ASSERT_TRUE(detector.onsetMs() >= t);
   TEST_ASSERT_TRUE(detector.onsetMs() + 150 <= firedMs);
@@ -375,13 +370,6 @@ void test_shake_tolerates_40ms_sample_holes() {
     const uint32_t t = settleShake(detector, 0, 1000);
     TEST_ASSERT_GREATER_OR_EQUAL_INT(1, feedSine(detector, t, 1500, 5.0f, 2.0f, period, 40));
   }
-}
-
-void test_shake_refractory_blocks_an_immediate_second_fire() {
-  ShakeDetector detector(kShake);
-  const uint32_t t = settleShake(detector, 0, 1000);
-  // 1.4 s of continuous shaking is one keep, not several.
-  TEST_ASSERT_EQUAL_INT(1, feedSine(detector, t, 1400, 5.0f, 2.0f));
 }
 
 // ===========================================================================
@@ -551,15 +539,18 @@ void test_knock_needs_two_seconds_of_stillness() {
   TEST_ASSERT_EQUAL_INT(1, rig.fired);
 }
 
-void test_knock_refractory_and_stale_stream() {
+void test_knock_has_no_dead_time_and_restarts_after_a_stale_stream() {
+  // The detector has no dead time of its own (RestGate is the one rule): a
+  // second pair after the needed quiet is reported too.
   KnockRig rig;
   rig.still(3000);
   rig.doubleKnock(250);
   rig.still(300);
   TEST_ASSERT_EQUAL_INT(1, rig.fired);
-  rig.doubleKnock(250);  // inside the refractory time
+  rig.still(kKnockQuietMs);  // a new pair needs new quiet before it, nothing more
+  rig.doubleKnock(250);
   rig.still(1000);
-  TEST_ASSERT_EQUAL_INT(1, rig.fired);
+  TEST_ASSERT_EQUAL_INT(2, rig.fired);
 
   // The stream stops for two seconds: stillness has to be earned again.
   rig.still(3000);
@@ -567,11 +558,72 @@ void test_knock_refractory_and_stale_stream() {
   rig.still(500);
   rig.doubleKnock(250);
   rig.still(1000);
-  TEST_ASSERT_EQUAL_INT(1, rig.fired);
+  TEST_ASSERT_EQUAL_INT(2, rig.fired);
   rig.still(2500);
   rig.doubleKnock(250);
   rig.still(1000);
-  TEST_ASSERT_EQUAL_INT(2, rig.fired);
+  TEST_ASSERT_EQUAL_INT(3, rig.fired);
+}
+
+void test_knock_reports_why_a_candidate_was_rejected() {
+  // Two shoves, each far longer than a knock rings: too wide.
+  KnockRig shove;
+  shove.still(3000);
+  const uint32_t before = shove.detector.rejectCount();
+  const uint32_t begin = shove.t;
+  while (shove.t < begin + 120) {
+    shove.feed(0.8f, 0.0f, 1.0f);
+  }
+  shove.still(500);
+  TEST_ASSERT_EQUAL_INT(0, shove.fired);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(KnockReject::TooWide),
+                          static_cast<uint8_t>(shove.detector.lastReject()));
+  TEST_ASSERT_EQUAL_UINT32(before + 1, shove.detector.rejectCount());  // one per candidate, not per sample
+  TEST_ASSERT_EQUAL_STRING("TOO WIDE", knockRejectName(KnockReject::TooWide));
+
+  struct Case {
+    uint32_t gapMs;
+    float amplitudeG;
+    KnockReject expected;
+  };
+  const Case cases[] = {
+      {100, 1.2f, KnockReject::GapShort},
+      {900, 1.2f, KnockReject::GapLong},  // a single knock, then another one
+      {250, 0.3f, KnockReject::TooSoft},
+  };
+  for (const Case &c : cases) {
+    KnockRig rig;
+    rig.still(3000);
+    rig.doubleKnock(c.gapMs, c.amplitudeG);
+    rig.still(600);
+    TEST_ASSERT_EQUAL_INT(0, rig.fired);
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(c.expected), static_cast<uint8_t>(rig.detector.lastReject()));
+  }
+
+  // A third knock right after the pair.
+  KnockRig triple;
+  triple.still(3000);
+  const uint32_t first = triple.t;
+  triple.doubleKnock(200);
+  triple.still(first + 400 - triple.t);
+  triple.knock();
+  triple.still(600);
+  TEST_ASSERT_EQUAL_INT(0, triple.fired);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(KnockReject::ThirdKnock),
+                          static_cast<uint8_t>(triple.detector.lastReject()));
+
+  // A knock on a bar being tilted slowly (quiet, but gravity drifting): not still.
+  KnockRig tilted;
+  tilted.still(3000);
+  const uint32_t start = tilted.t;
+  auto tilt = [&]() { return 0.1f * static_cast<float>(tilted.t - start) / 1000.0f; };  // 0.1 g/s
+  while (tilted.t < start + 3000) {
+    tilted.feed(tilt(), 0.0f, 1.0f);
+  }
+  TEST_ASSERT_FALSE(tilted.detector.still());
+  tilted.feed(tilt(), 0.0f, 2.2f);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(KnockReject::NotStill),
+                          static_cast<uint8_t>(tilted.detector.lastReject()));
 }
 
 void test_knock_survives_one_sample_hole() {
@@ -674,27 +726,14 @@ void test_knock_rejects_soft_long_and_lone_smeared_knocks() {
   TEST_ASSERT_EQUAL_INT(0, tick.fired);
 }
 
-void test_knock_clear_refractory_keeps_stillness() {
-  KnockRig rig;
-  rig.still(3000);
-  rig.doubleKnock(250);
-  rig.still(300);
-  TEST_ASSERT_EQUAL_INT(1, rig.fired);
-  rig.detector.clearRefractory();
-  TEST_ASSERT_TRUE(rig.detector.still());  // no new two-second wait
-  rig.still(300);                          // but quiet before the pair is still required
-  rig.doubleKnock(250);
-  rig.still(1000);
-  TEST_ASSERT_EQUAL_INT(2, rig.fired);
-}
-
 // ===========================================================================
 // Gestures: one long shake is one keep, and the correction is heard
 // ===========================================================================
 
 void test_gestures_second_shake_soon_after_the_first_is_heard() {
   // The reader sees the wrong sentence replay and shakes again within a
-  // second. The detector's own 1.5 s dead time used to swallow that.
+  // second. A dead time in the detector used to swallow that; RestGate is
+  // now the only one, and it ends as soon as the hand stops.
   const uint32_t delays[] = {800, 1200, 2000};
   for (uint32_t delayMs : delays) {
     GestureRig rig;
@@ -730,6 +769,52 @@ void test_gestures_one_long_shake_is_one_keep() {
   bursts.shake(2500);
   bursts.still(1000);
   TEST_ASSERT_EQUAL_INT(1, bursts.shakes);
+}
+
+void test_gestures_long_5hz_shake_is_one_detection_before_rest() {
+  // Three seconds of continuous 5 Hz shaking with no dead time in the
+  // detector: it completes a shake many times, and RestGate reports one.
+  GestureRig rig;
+  rig.still(1000);
+  rig.shake(3000);
+  TEST_ASSERT_EQUAL_INT(1, rig.shakes);
+  TEST_ASSERT_GREATER_OR_EQUAL_INT(3, rig.suppressed);
+  TEST_ASSERT_FALSE(rig.gestures.rested());
+  rig.still(kRestMs + 100);
+  TEST_ASSERT_TRUE(rig.gestures.rested());
+  rig.shake(700);  // after rest, the next shake counts
+  TEST_ASSERT_EQUAL_INT(2, rig.shakes);
+}
+
+void test_swap_window_keep_swap_undo() {
+  SwapWindow window;
+  TEST_ASSERT_FALSE(window.pending());
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(SwapAction::Keep), static_cast<uint8_t>(window.onGesture()));
+  window.open(1000);
+  TEST_ASSERT_TRUE(window.state() == SwapWindow::State::Pending);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(SwapAction::Swap), static_cast<uint8_t>(window.onGesture()));
+  window.open(2000);  // the swap restarts the window
+  TEST_ASSERT_TRUE(window.state() == SwapWindow::State::Swapped);
+  TEST_ASSERT_FALSE(window.expired(1000 + kSwapWindowMs));  // timed from the swap now
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(SwapAction::Undo), static_cast<uint8_t>(window.onGesture()));
+  TEST_ASSERT_FALSE(window.pending());
+  TEST_ASSERT_FALSE(window.expired(2000 + kSwapWindowMs));  // nothing left to write
+  // A fourth gesture is a new keep.
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(SwapAction::Keep), static_cast<uint8_t>(window.onGesture()));
+  window.open(10000);
+
+  // Expiry closes the window once, back to Idle; a shake forming holds it.
+  TEST_ASSERT_FALSE(window.expired(10000 + kSwapWindowMs - 1));
+  TEST_ASSERT_FALSE(window.expired(10000 + kSwapWindowMs, true));
+  TEST_ASSERT_TRUE(window.expired(10000 + kSwapWindowMs + kSwapGraceMs, true));
+  TEST_ASSERT_FALSE(window.pending());
+  TEST_ASSERT_FALSE(window.expired(10000 + kSwapWindowMs + kSwapGraceMs + 1));
+  // A stamp later than the loop's clock (taken after the cue) is not expired.
+  window.onGesture();
+  window.open(20150);
+  TEST_ASSERT_FALSE(window.expired(20000));
+  window.reset();
+  TEST_ASSERT_FALSE(window.pending());
 }
 
 void test_gestures_swap_window_waits_for_a_shake_in_progress() {
@@ -810,21 +895,22 @@ void test_gestures_second_double_knock_is_heard() {
 }
 
 void test_elapsed_reads_a_later_stamp_as_not_yet() {
-  TEST_ASSERT_FALSE(elapsed(1000, 1000, kCardMessageMs));
-  TEST_ASSERT_FALSE(elapsed(1000 + kCardMessageMs - 1, 1000, kCardMessageMs));
-  TEST_ASSERT_TRUE(elapsed(1000 + kCardMessageMs, 1000, kCardMessageMs));
+  constexpr uint32_t kNoteMs = 2500;  // a footer note
+  TEST_ASSERT_FALSE(elapsed(1000, 1000, kNoteMs));
+  TEST_ASSERT_FALSE(elapsed(1000 + kNoteMs - 1, 1000, kNoteMs));
+  TEST_ASSERT_TRUE(elapsed(1000 + kNoteMs, 1000, kNoteMs));
   // The deck stamps a message with millis() while handling a touch; update()
   // then compares it with the time read at the top of that same loop, which is
   // earlier. A plain unsigned subtraction wraps and reads as "long ago".
-  TEST_ASSERT_TRUE(static_cast<uint32_t>(1000u - 1035u) >= kCardMessageMs);  // the old test
-  TEST_ASSERT_FALSE(elapsed(1000, 1001, kCardMessageMs));
-  TEST_ASSERT_FALSE(elapsed(1000, 1035, kCardMessageMs));
-  TEST_ASSERT_FALSE(elapsed(1000, 4000, kCardMessageMs));  // a book load took three seconds
-  TEST_ASSERT_FALSE(elapsed(1035 + kCardMessageMs - 1, 1035, kCardMessageMs));
-  TEST_ASSERT_TRUE(elapsed(1035 + kCardMessageMs, 1035, kCardMessageMs));
+  TEST_ASSERT_TRUE(static_cast<uint32_t>(1000u - 1035u) >= kNoteMs);  // the old test
+  TEST_ASSERT_FALSE(elapsed(1000, 1001, kNoteMs));
+  TEST_ASSERT_FALSE(elapsed(1000, 1035, kNoteMs));
+  TEST_ASSERT_FALSE(elapsed(1000, 4000, kNoteMs));  // a book load took three seconds
+  TEST_ASSERT_FALSE(elapsed(1035 + kNoteMs - 1, 1035, kNoteMs));
+  TEST_ASSERT_TRUE(elapsed(1035 + kNoteMs, 1035, kNoteMs));
   // Across the 49-day millis() wrap.
-  TEST_ASSERT_FALSE(elapsed(100, 0xFFFFFF00u, kCardMessageMs));
-  TEST_ASSERT_TRUE(elapsed(kCardMessageMs, 0xFFFFFF00u, kCardMessageMs));
+  TEST_ASSERT_FALSE(elapsed(100, 0xFFFFFF00u, kNoteMs));
+  TEST_ASSERT_TRUE(elapsed(kNoteMs, 0xFFFFFF00u, kNoteMs));
 }
 
 // ===========================================================================
@@ -1814,10 +1900,10 @@ void test_word_helpers() {
   limitWords("one two three", 3, out, sizeof(out));
   TEST_ASSERT_EQUAL_STRING("one two three", out);  // exactly at the limit: not cut
 
-  const std::string forty = words(40);
+  const std::string many = words(kCardMaxWords + 20);
   char card[kMaxTextBytes];
-  limitWords(forty.c_str(), kCardMaxWords, card, sizeof(card));
-  TEST_ASSERT_EQUAL_UINT32(kCardMaxWords + 1, countWords(card));  // 30 words and "..."
+  limitWords(many.c_str(), kCardMaxWords, card, sizeof(card));
+  TEST_ASSERT_EQUAL_UINT32(kCardMaxWords + 1, countWords(card));  // kCardMaxWords words and "..."
   TEST_ASSERT_EQUAL_STRING("...", card + std::strlen(card) - 3);
 
   char first[16];
@@ -1835,19 +1921,41 @@ void test_word_helpers() {
 
   char label[32];
   tinyLabel("Caf\xE9 \x08\x81\tx", label, sizeof(label));  // e-acute, r-caron, oe ligature
-  TEST_ASSERT_EQUAL_STRING("Caf? ?? x", label);  // one '?' per character; none vanish
+  TEST_ASSERT_EQUAL_STRING("CAFE ?? X", label);  // folded, or one '?' per character; none vanish
+}
+
+void test_tiny_label_folds_latin1() {
+  char label[64];
+  tinyLabel("Mis\xE9rables", label, sizeof(label));
+  TEST_ASSERT_EQUAL_STRING("MISERABLES", label);
+  // Every accented Latin-1 letter in the fold table, upper and lower case.
+  tinyLabel("\xC0\xC5\xC7\xC8\xCB\xCC\xCF\xD1\xD2\xD6\xD8\xD9\xDC\xDD", label, sizeof(label));
+  TEST_ASSERT_EQUAL_STRING("AACEEIINOOOUUY", label);
+  tinyLabel("\xE0\xE5\xE7\xE8\xEB\xEC\xEF\xF1\xF2\xF6\xF8\xF9\xFC\xFD", label, sizeof(label));
+  TEST_ASSERT_EQUAL_STRING("AACEEIINOOOUUY", label);
+  tinyLabel("Stra\xDF" "e", label, sizeof(label));
+  TEST_ASSERT_EQUAL_STRING("STRASSE", label);
+  // The font's apostrophe stays; anything else it lacks is one '?' each.
+  tinyLabel("it's a=b @[x]|$^~{}", label, sizeof(label));
+  TEST_ASSERT_EQUAL_STRING("IT'S A?B ??X???????", label);
+  tinyLabel("\xC6\xE6", label, sizeof(label));  // ae ligature: not in the table
+  TEST_ASSERT_EQUAL_STRING("??", label);
+  // Never longer than the buffer, even when a fold grows (sharp s to SS).
+  char tight[4];
+  TEST_ASSERT_EQUAL_UINT32(3, tinyLabel("\xDF\xDF", tight, sizeof(tight)));
+  TEST_ASSERT_EQUAL_STRING("SSS", tight);
 }
 
 void test_kept_note_names_the_sentence() {
   // Paused, nothing replays: the footer says which sentence was taken.
   char note[kKeptNoteMaxChars + 1];
   TEST_ASSERT_EQUAL_UINT32(20, keptNote("KEPT: ", "Festina lente.", kKeptNoteMaxChars, note, sizeof(note)));
-  TEST_ASSERT_EQUAL_STRING("KEPT: Festina lente.", note);
+  TEST_ASSERT_EQUAL_STRING("KEPT: FESTINA LENTE.", note);
   keptNote("KEPT: ", "It was the best of times, it was the worst of times.", kKeptNoteMaxChars, note,
            sizeof(note));
-  TEST_ASSERT_EQUAL_STRING("KEPT: It was the best of times, it ...", note);
+  TEST_ASSERT_EQUAL_STRING("KEPT: IT WAS THE BEST OF TIMES, IT ...", note);
   keptNote("KEPT INSTEAD: ", "... Caf\xE9 p\x08\xEDtel", kKeptNoteMaxChars, note, sizeof(note));
-  TEST_ASSERT_EQUAL_STRING("KEPT INSTEAD: ... Caf? p??tel", note);  // the footer font is ASCII only
+  TEST_ASSERT_EQUAL_STRING("KEPT INSTEAD: ... CAFE P?ITEL", note);  // folded for the footer font
 
   // Never longer than asked, whatever the words; whole words only.
   const std::string longWord(80, 'w');
@@ -1925,352 +2033,152 @@ void test_quote_builder_joins_trims_and_never_overflows() {
 // Return point
 // ===========================================================================
 
-// Book A is where the reader was; B is the book a jump opened; C is a third.
-constexpr char kBookA[] = "/books/books/a.rsvp";
-constexpr char kBookB[] = "/books/books/b.rsvp";
-constexpr char kBookC[] = "/books/books/c.rsvp";
-
-// Reading A at `origIndex`, jumped to word `jumpIndex` of `destPath`, which
-// had been at `destIndex`.
-ReturnPoint pointFor(uint32_t origIndex, const char *destPath, uint32_t destIndex, uint32_t jumpIndex) {
+// Reading A at word 500 (12%), jumped to word `jumpIndex` of `destPath`, which
+// had been at `destSaved`.
+ReturnPoint pointFor(const char *destPath, uint32_t destSaved, uint32_t jumpIndex) {
   ReturnPoint point;
-  point.valid = true;
-  std::strcpy(point.origPath, kBookA);
-  point.origIndex = origIndex;
+  point.version = kReturnPointVersion;
+  std::strcpy(point.origPath, "/books/books/a.rsvp");
+  point.origIndex = 500;
+  point.origPercent = 12;
   std::strcpy(point.destPath, destPath);
-  point.destIndex = destIndex;
+  point.destSaved = destSaved;
   point.jumpIndex = jumpIndex;
   return point;
 }
 
-JumpInput jumpFrom(const char *currentPath, uint32_t currentIndex, const char *destPath, uint32_t jumpIndex,
-                   uint32_t destSaved, uint32_t oldDestSaved) {
-  JumpInput in;
-  in.haveCurrent = true;
-  in.currentPath = currentPath;
-  in.currentIndex = currentIndex;
-  in.destPath = destPath;
-  in.jumpIndex = jumpIndex;
-  in.destSaved = destSaved;
-  in.oldDestSaved = oldDestSaved;
-  return in;
-}
-
-void test_return_near_jump_target() {
+void test_return_point_restores_dest_only_near_the_jump() {
   TEST_ASSERT_TRUE(nearJumpTarget(1200, 1200));
   TEST_ASSERT_TRUE(nearJumpTarget(1200 + kReturnNearWords, 1200));
+  TEST_ASSERT_TRUE(nearJumpTarget(1200 - 1000, 1200));
   TEST_ASSERT_FALSE(nearJumpTarget(1200 + kReturnNearWords + 1, 1200));
-  TEST_ASSERT_TRUE(nearJumpTarget(0, 1200));  // scrubbed back a little
-  TEST_ASSERT_FALSE(nearJumpTarget(0, kReturnNearWords + 1));
-  // Unknown is never "near": nothing old is put back on a guess.
   TEST_ASSERT_FALSE(nearJumpTarget(kNoPosition, 1200));
   TEST_ASSERT_FALSE(nearJumpTarget(1200, kNoPosition));
-  TEST_ASSERT_FALSE(nearJumpTarget(kNoPosition, kNoPosition));
+
+  // Another book, still near where the jump opened it: it goes back to its
+  // old place first, then the origin reopens at its stored word.
+  const ReturnPoint other = pointFor("/books/books/b.rsvp", 9000, 40000);
+  TEST_ASSERT_TRUE(returnPointValid(other));
+  TEST_ASSERT_TRUE(returnRestoresDest(other, 40000));
+  TEST_ASSERT_TRUE(returnRestoresDest(other, 40000 + kReturnNearWords));
+  TEST_ASSERT_EQUAL_UINT32(9000, returnDestIndex(other));
+  TEST_ASSERT_EQUAL_UINT32(500, other.origIndex);
+  // Read on past the window: the newer place stays; only the origin reopens.
+  TEST_ASSERT_FALSE(returnRestoresDest(other, 40000 + kReturnNearWords + 1));
+  TEST_ASSERT_FALSE(returnRestoresDest(other, kNoPosition));
+
+  // The jump stayed in the reader's own book: nothing to put back but the origin.
+  const ReturnPoint same = pointFor("/books/books/a.rsvp", 500, 3000);
+  TEST_ASSERT_FALSE(returnRestoresDest(same, 3000));
+
+  // A book never opened before the jump goes back to its first word.
+  const ReturnPoint fresh = pointFor("/books/books/c.rsvp", kNoPosition, 100);
+  TEST_ASSERT_TRUE(returnRestoresDest(fresh, 150));
+  TEST_ASSERT_EQUAL_UINT32(0, returnDestIndex(fresh));
 }
 
-void test_return_same_book_is_one_open() {
-  const ReturnPoint point = pointFor(5000, kBookA, 5000, 1200);
-  // Peeked at the keep and read a page of it: straight back to the old word.
-  ReturnPlan plan = planReturn(point, 1500, 1500);
-  TEST_ASSERT_EQUAL_UINT32(1, plan.count);
-  TEST_ASSERT_EQUAL_STRING(kBookA, plan.steps[0].path);
-  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[0].index);
-  TEST_ASSERT_FALSE(plan.steps[0].stayInLab);
-  TEST_ASSERT_FALSE(returnNeedsConfirm(point, 1500));
-  TEST_ASSERT_TRUE(returnIsSameBook(point));
-  TEST_ASSERT_EQUAL_UINT32(5000, returnDestIndex(point));
-
-  // Read on for 150 pages from the keep. The stored word is still the only
-  // record of the old place, so it stays reachable, but the deck asks first.
-  plan = planReturn(point, 40000, 40000);
-  TEST_ASSERT_EQUAL_UINT32(1, plan.count);
-  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[0].index);
-  TEST_ASSERT_TRUE(returnNeedsConfirm(point, 40000));
-
-  // No destination recorded at all is also a single open in the origin's book.
-  ReturnPoint bare = point;
-  bare.destPath[0] = '\0';
-  bare.destIndex = kNoPosition;
-  TEST_ASSERT_EQUAL_UINT32(1, planReturn(bare, 1500, 1500).count);
-  TEST_ASSERT_EQUAL_STRING(kBookA, returnDestPath(bare));
-  TEST_ASSERT_EQUAL_UINT32(5000, returnDestIndex(bare));
-
-  TEST_ASSERT_EQUAL_UINT32(0, planReturn(ReturnPoint{}, 0, 0).count);  // nothing stored
-  TEST_ASSERT_FALSE(returnNeedsConfirm(ReturnPoint{}, 0));
-}
-
-void test_return_other_book_restores_destination_first() {
-  const ReturnPoint point = pointFor(5000, kBookB, 777, 1200);
-  // Peeked in B (now a few words past the keep), A untouched since the jump.
-  ReturnPlan plan = planReturn(point, 5000, 1260);
-  TEST_ASSERT_EQUAL_UINT32(2, plan.count);
-  // First the book the jump opened gets its old place back, silently ...
-  TEST_ASSERT_EQUAL_STRING(kBookB, plan.steps[0].path);
-  TEST_ASSERT_EQUAL_UINT32(777, plan.steps[0].index);
-  TEST_ASSERT_TRUE(plan.steps[0].stayInLab);
-  // ... then the reader goes home.
-  TEST_ASSERT_EQUAL_STRING(kBookA, plan.steps[1].path);
-  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[1].index);
-  TEST_ASSERT_FALSE(plan.steps[1].stayInLab);
-  TEST_ASSERT_FALSE(returnNeedsConfirm(point, 1260));  // two books: nothing newer is at risk
-
-  // A book that had never been opened goes back to its first word.
-  ReturnPoint fresh = point;
-  fresh.destIndex = kNoPosition;
-  plan = planReturn(fresh, 5000, 1260);
-  TEST_ASSERT_EQUAL_UINT32(2, plan.count);
-  TEST_ASSERT_EQUAL_UINT32(0, plan.steps[0].index);
-}
-
-void test_return_never_puts_an_old_place_over_a_newer_one() {
-  const ReturnPoint point = pointFor(5000, kBookB, 777, 1200);
-
-  // Drawn in: 150 pages of B read since the jump. B stays where it is; only
-  // the origin is reopened.
-  ReturnPlan plan = planReturn(point, 5000, 46200);
-  TEST_ASSERT_EQUAL_UINT32(1, plan.count);
-  TEST_ASSERT_EQUAL_STRING(kBookA, plan.steps[0].path);
-  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[0].index);
-  TEST_ASSERT_FALSE(plan.steps[0].stayInLab);
-
-  // Went back to A through the Books menu and read on to word 20000. The
-  // stored 5000 is stale: A opens at its own newest place. B, still at the
-  // keep, does get its old place back.
-  plan = planReturn(point, 20000, 1200);
-  TEST_ASSERT_EQUAL_UINT32(2, plan.count);
-  TEST_ASSERT_EQUAL_STRING(kBookB, plan.steps[0].path);
-  TEST_ASSERT_EQUAL_UINT32(777, plan.steps[0].index);
-  TEST_ASSERT_EQUAL_STRING(kBookA, plan.steps[1].path);
-  TEST_ASSERT_EQUAL_UINT32(20000, plan.steps[1].index);
-
-  // Both moved on: one open, at A's newest place.
-  plan = planReturn(point, 20000, 46200);
-  TEST_ASSERT_EQUAL_UINT32(1, plan.count);
-  TEST_ASSERT_EQUAL_UINT32(20000, plan.steps[0].index);
-
-  // Nothing saved for A (should not happen): the stored word is the fallback.
-  plan = planReturn(point, kNoPosition, 46200);
-  TEST_ASSERT_EQUAL_UINT32(5000, plan.steps[0].index);
-
-  // A point stored without a jump index: nothing is known, nothing is put back.
-  ReturnPoint legacy = point;
-  legacy.jumpIndex = kNoPosition;
-  TEST_ASSERT_EQUAL_UINT32(1, planReturn(legacy, 5000, 1200).count);
-}
-
-void test_jump_plan_first_jump_and_demo_text() {
-  const ReturnPoint none;
-  ReturnPoint updated;
-  // Reading A at 5000, tap a keep at word 1200 of B (B was at 777).
-  JumpPlan plan = planJump(none, jumpFrom(kBookA, 5000, kBookB, 1200, 777, kNoPosition), updated);
-  TEST_ASSERT_TRUE(plan.pointChanged);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  TEST_ASSERT_TRUE(updated.valid);
-  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
-  TEST_ASSERT_EQUAL_STRING(kBookB, updated.destPath);
-  TEST_ASSERT_EQUAL_UINT32(777, updated.destIndex);
-  TEST_ASSERT_EQUAL_UINT32(1200, updated.jumpIndex);
-
-  // A keep from the book that is open: one book, one old place.
-  plan = planJump(none, jumpFrom(kBookA, 5000, kBookA, 1200, 5000, kNoPosition), updated);
-  TEST_ASSERT_TRUE(plan.pointChanged);
-  TEST_ASSERT_TRUE(returnIsSameBook(updated));
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.destIndex);
-  TEST_ASSERT_EQUAL_UINT32(1200, updated.jumpIndex);
-
-  // A book never opened before.
-  planJump(none, jumpFrom(kBookA, 5000, kBookB, 1200, kNoPosition, kNoPosition), updated);
-  TEST_ASSERT_EQUAL_UINT32(kNoPosition, updated.destIndex);
-  TEST_ASSERT_EQUAL_UINT32(0, returnDestIndex(updated));
-
-  // Demo text open: no place to lose, nothing stored, an existing point untouched.
-  JumpInput demo = jumpFrom("", 0, kBookB, 1200, 777, kNoPosition);
-  demo.haveCurrent = false;
-  plan = planJump(none, demo, updated);
-  TEST_ASSERT_FALSE(plan.pointChanged);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  TEST_ASSERT_FALSE(updated.valid);
-  const ReturnPoint existing = pointFor(5000, kBookB, 777, 1200);
-  plan = planJump(existing, demo, updated);
-  TEST_ASSERT_FALSE(plan.pointChanged);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
-  TEST_ASSERT_EQUAL_UINT32(1200, updated.jumpIndex);
-}
-
-void test_jump_plan_keeps_the_first_origin_while_peeking() {
-  // Reading A at 5000, jumped to B at 1200 (B had been at 777), read 60 words.
-  const ReturnPoint point = pointFor(5000, kBookB, 777, 1200);
-  ReturnPoint updated;
-
-  // Another keep from B: the origin stands and so does B's old place.
-  JumpPlan plan = planJump(point, jumpFrom(kBookB, 1260, kBookB, 9000, 1260, 1260), updated);
-  TEST_ASSERT_TRUE(plan.pointChanged);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
-  TEST_ASSERT_EQUAL_STRING(kBookB, updated.destPath);
-  TEST_ASSERT_EQUAL_UINT32(777, updated.destIndex);
-  TEST_ASSERT_EQUAL_UINT32(9000, updated.jumpIndex);  // "near" now means near the new keep
-
-  // A keep from a third book: B gets its old place back first, C is recorded.
-  plan = planJump(point, jumpFrom(kBookB, 1260, kBookC, 300, 42, 1260), updated);
-  TEST_ASSERT_TRUE(plan.restoreOldDestination);
-  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
-  TEST_ASSERT_EQUAL_STRING(kBookC, updated.destPath);
-  TEST_ASSERT_EQUAL_UINT32(42, updated.destIndex);
-  TEST_ASSERT_EQUAL_UINT32(300, updated.jumpIndex);
-
-  // A keep from A itself: home again, at another spot. B gets its old place
-  // back, and what is left is a one-book point at A's own saved place.
-  plan = planJump(point, jumpFrom(kBookB, 1260, kBookA, 2500, 5000, 1260), updated);
-  TEST_ASSERT_TRUE(plan.restoreOldDestination);
-  TEST_ASSERT_TRUE(returnIsSameBook(updated));
-  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.destIndex);
-  TEST_ASSERT_EQUAL_UINT32(2500, updated.jumpIndex);
-
-  // The first jump stayed inside A (to word 1200), and the next keep is in B:
-  // A is put back to word 5000 before it is left, so its own saved place is
-  // the old place again.
-  const ReturnPoint inside = pointFor(5000, kBookA, 5000, 1200);
-  plan = planJump(inside, jumpFrom(kBookA, 1260, kBookB, 300, 777, 1260), updated);
-  TEST_ASSERT_TRUE(plan.restoreOldDestination);
-  TEST_ASSERT_EQUAL_STRING(kBookA, returnDestPath(inside));
-  TEST_ASSERT_EQUAL_UINT32(5000, returnDestIndex(inside));
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
-  TEST_ASSERT_EQUAL_STRING(kBookB, updated.destPath);
-  TEST_ASSERT_EQUAL_UINT32(777, updated.destIndex);
-  // ... and another keep inside A just moves the jump index.
-  plan = planJump(inside, jumpFrom(kBookA, 1260, kBookA, 3000, 1260, 1260), updated);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.origIndex);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.destIndex);
-  TEST_ASSERT_EQUAL_UINT32(3000, updated.jumpIndex);
-}
-
-void test_jump_plan_starts_over_when_the_reader_has_moved_on() {
-  const ReturnPoint point = pointFor(5000, kBookB, 777, 1200);
-  ReturnPoint updated;
-
-  // Went home through the Books menu and read A on to 20000; B still sits at
-  // the keep. A keep from A: the place to come back to is 20000, not 5000,
-  // and B gets its old place back on the way.
-  JumpPlan plan = planJump(point, jumpFrom(kBookA, 20000, kBookA, 2500, 20000, 1200), updated);
-  TEST_ASSERT_TRUE(plan.restoreOldDestination);
-  TEST_ASSERT_TRUE(returnIsSameBook(updated));
-  TEST_ASSERT_EQUAL_UINT32(20000, updated.origIndex);
-  TEST_ASSERT_EQUAL_UINT32(2500, updated.jumpIndex);
-  TEST_ASSERT_EQUAL_UINT32(20000, planReturn(updated, 2500, 2500).steps[0].index);
-
-  // Same, but the keep is in B again: B's old place is still on record.
-  plan = planJump(point, jumpFrom(kBookA, 20000, kBookB, 9000, 1200, 1200), updated);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  TEST_ASSERT_EQUAL_STRING(kBookA, updated.origPath);
-  TEST_ASSERT_EQUAL_UINT32(20000, updated.origIndex);
-  TEST_ASSERT_EQUAL_UINT32(777, updated.destIndex);
-  TEST_ASSERT_EQUAL_UINT32(9000, updated.jumpIndex);
-
-  // Read B on for a week (to 46200), then a keep from C: B is the place to
-  // come back to and is NOT rewound to 777.
-  plan = planJump(point, jumpFrom(kBookB, 46200, kBookC, 300, 42, 46200), updated);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  TEST_ASSERT_EQUAL_STRING(kBookB, updated.origPath);
-  TEST_ASSERT_EQUAL_UINT32(46200, updated.origIndex);
-  TEST_ASSERT_EQUAL_STRING(kBookC, updated.destPath);
-  TEST_ASSERT_EQUAL_UINT32(42, updated.destIndex);
-
-  // ... or another keep from B itself: one book, old place 46200.
-  plan = planJump(point, jumpFrom(kBookB, 46200, kBookB, 9000, 46200, 46200), updated);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  TEST_ASSERT_TRUE(returnIsSameBook(updated));
-  TEST_ASSERT_EQUAL_STRING(kBookB, updated.origPath);
-  TEST_ASSERT_EQUAL_UINT32(46200, updated.origIndex);
-  TEST_ASSERT_EQUAL_UINT32(46200, updated.destIndex);
-
-  // Reading a third book C when the next keep is tapped: C is the origin. B,
-  // untouched at the keep, is put back; had it been read on, it is left.
-  plan = planJump(point, jumpFrom(kBookC, 60, kBookA, 2500, 5000, 1200), updated);
-  TEST_ASSERT_TRUE(plan.restoreOldDestination);
-  TEST_ASSERT_EQUAL_STRING(kBookC, updated.origPath);
-  TEST_ASSERT_EQUAL_UINT32(60, updated.origIndex);
-  TEST_ASSERT_EQUAL_STRING(kBookA, updated.destPath);
-  TEST_ASSERT_EQUAL_UINT32(5000, updated.destIndex);
-  plan = planJump(point, jumpFrom(kBookC, 60, kBookA, 2500, 5000, 46200), updated);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-
-  // One book, read on far past the keep, then another keep from it: the newer
-  // place (40000) replaces the stored 5000 instead of being lost to the jump.
-  const ReturnPoint inside = pointFor(5000, kBookA, 5000, 1200);
-  plan = planJump(inside, jumpFrom(kBookA, 40000, kBookA, 3000, 40000, 40000), updated);
-  TEST_ASSERT_FALSE(plan.restoreOldDestination);
-  TEST_ASSERT_EQUAL_UINT32(40000, updated.origIndex);
-  TEST_ASSERT_EQUAL_UINT32(40000, updated.destIndex);
-  TEST_ASSERT_EQUAL_UINT32(3000, updated.jumpIndex);
+void test_return_point_rejects_a_stale_or_damaged_blob() {
+  ReturnPoint point = pointFor("/books/books/b.rsvp", 9000, 40000);
+  TEST_ASSERT_TRUE(returnPointValid(point));
+  ReturnPoint empty;
+  TEST_ASSERT_FALSE(returnPointValid(empty));  // version 0: nothing stored
+  point.version = kReturnPointVersion + 1;
+  TEST_ASSERT_FALSE(returnPointValid(point));  // a layout this firmware does not know
+  point = pointFor("/books/books/b.rsvp", 9000, 40000);
+  point.origPath[0] = '\0';
+  TEST_ASSERT_FALSE(returnPointValid(point));
+  point = pointFor("/books/books/b.rsvp", 9000, 40000);
+  std::memset(point.destPath, 'x', sizeof(point.destPath));  // no terminator
+  TEST_ASSERT_FALSE(returnPointValid(point));
 }
 
 // ===========================================================================
 // Card layout and shuffle
 // ===========================================================================
 
-void test_card_layout_picks_the_largest_scale_that_fits() {
+CardLayout layoutFixed(const std::string &text, const CardBox &box = CardBox{}, int *measured = nullptr) {
+  return layoutCard(text.c_str(), box, measureFixed, lineHeightFixed, measured);
+}
+
+void test_card_layout_fits_the_body_by_area() {
+  // 120 px with 4 px gaps: 3 lines at 60% (36 px), 3 at 48% (29 px), 4 at 38%
+  // (23 px), 5 at 30% (18 px).
+  TEST_ASSERT_EQUAL_UINT32(3, linesThatFit(kCardAreaHeight, lineHeightFixed(nullptr, 60)));
+  TEST_ASSERT_EQUAL_UINT32(3, linesThatFit(kCardAreaHeight, lineHeightFixed(nullptr, 48)));
+  TEST_ASSERT_EQUAL_UINT32(4, linesThatFit(kCardAreaHeight, lineHeightFixed(nullptr, 38)));
+  TEST_ASSERT_EQUAL_UINT32(5, linesThatFit(kCardAreaHeight, lineHeightFixed(nullptr, 30)));
+  TEST_ASSERT_EQUAL_UINT32(0, linesThatFit(10, 18));
+  TEST_ASSERT_EQUAL_UINT32(kCardLinesCap, linesThatFit(10000, 18));
+
   // 616 px: 30 characters per line at 60 percent, 61 at 30 percent.
   const std::string shortText = words(12);  // 59 characters: 2 lines at 60
-  CardLayout layout = layoutCard(shortText.c_str(), kCardTextWidthPx, measureFixed, nullptr);
+  CardLayout layout = layoutFixed(shortText);
   TEST_ASSERT_EQUAL_UINT8(60, layout.scalePercent);
   TEST_ASSERT_EQUAL_UINT8(2, layout.lineCount);
   TEST_ASSERT_FALSE(layout.truncated);
+  TEST_ASSERT_EQUAL_INT(2 * 36 + kCardLineGapPx, layout.height);
   TEST_ASSERT_EQUAL_STRING("word word word word word word", lineOf(shortText.c_str(), layout.lines[0]).c_str());
 
-  const std::string medium = words(20);  // 99 characters: too much for 3 x 30
-  layout = layoutCard(medium.c_str(), kCardTextWidthPx, measureFixed, nullptr);
+  const std::string medium = words(20);  // 99 characters: 4 lines at 60, 3 at 48
+  layout = layoutFixed(medium);
   TEST_ASSERT_EQUAL_UINT8(48, layout.scalePercent);
-  TEST_ASSERT_LESS_OR_EQUAL_UINT8(kCardMaxLines, layout.lineCount);
+  TEST_ASSERT_EQUAL_UINT8(3, layout.lineCount);
 
-  const std::string longer = words(30);  // 149 characters
-  layout = layoutCard(longer.c_str(), kCardTextWidthPx, measureFixed, nullptr);
-  TEST_ASSERT_EQUAL_UINT8(30, layout.scalePercent);
+  // A 30-word sentence fits whole at 38% on four lines inside the 120 px body.
+  const std::string thirty = words(30);  // 149 characters
+  layout = layoutFixed(thirty);
+  TEST_ASSERT_EQUAL_UINT8(38, layout.scalePercent);
   TEST_ASSERT_FALSE(layout.truncated);
-
-  // Every line is inside the width and the lines cover every word in order.
+  TEST_ASSERT_LESS_OR_EQUAL_UINT8(4, layout.lineCount);
+  TEST_ASSERT_LESS_OR_EQUAL_INT(kCardAreaHeight, layout.height);
   std::string joined;
   for (uint8_t i = 0; i < layout.lineCount; ++i) {
-    const std::string line = lineOf(longer.c_str(), layout.lines[i]);
-    TEST_ASSERT_LESS_OR_EQUAL_INT(kCardTextWidthPx, measureFixed(nullptr, line.data(), line.size(), 30));
+    const std::string line = lineOf(thirty.c_str(), layout.lines[i]);
+    TEST_ASSERT_LESS_OR_EQUAL_INT(kCardTextWidthPx, measureFixed(nullptr, line.data(), line.size(), 38));
     TEST_ASSERT_TRUE(line.front() != ' ' && line.back() != ' ');
     joined += (i == 0 ? "" : " ") + line;
   }
-  TEST_ASSERT_EQUAL_STRING(longer.c_str(), joined.c_str());
+  TEST_ASSERT_EQUAL_STRING(thirty.c_str(), joined.c_str());  // every word, in order
+
+  // 60 words (299 characters) need the five lines 30% allows: still uncut.
+  layout = layoutFixed(words(60));
+  TEST_ASSERT_EQUAL_UINT8(30, layout.scalePercent);
+  TEST_ASSERT_EQUAL_UINT8(5, layout.lineCount);
+  TEST_ASSERT_FALSE(layout.truncated);
+
+  // The Quotes face keeps its own 3-line limit whatever the height allows.
+  CardBox face;
+  face.heightPx = 172;
+  face.maxLines = kFaceMaxLines;
+  layout = layoutFixed(thirty, face);
+  TEST_ASSERT_EQUAL_UINT8(30, layout.scalePercent);
+  TEST_ASSERT_EQUAL_UINT8(3, layout.lineCount);
 }
 
-void test_card_layout_cuts_what_cannot_fit() {
-  const std::string huge = words(60);  // 299 characters: more than 3 x 61
+void test_card_layout_cuts_only_when_30_percent_overflows() {
+  const std::string huge = words(80);  // 399 characters: more than 5 x 61
   int measured = 0;
-  const CardLayout layout = layoutCard(huge.c_str(), kCardTextWidthPx, measureFixed, &measured);
+  const CardLayout layout = layoutFixed(huge, CardBox{}, &measured);
   TEST_ASSERT_EQUAL_UINT8(30, layout.scalePercent);
-  TEST_ASSERT_EQUAL_UINT8(kCardMaxLines, layout.lineCount);
+  TEST_ASSERT_EQUAL_UINT8(5, layout.lineCount);
   TEST_ASSERT_TRUE(layout.truncated);
+  TEST_ASSERT_LESS_OR_EQUAL_INT(kCardAreaHeight, layout.height);
   // The last line leaves room for " ...".
   const CardLine &last = layout.lines[layout.lineCount - 1];
   TEST_ASSERT_LESS_OR_EQUAL_INT(kCardTextWidthPx,
                                 measureFixed(nullptr, nullptr, last.length + 4, layout.scalePercent));
-  TEST_ASSERT_TRUE(measured < 2000);  // bounded work per card
+  TEST_ASSERT_TRUE(measured < 3000);  // bounded work per card
 
   // One word wider than the card: placed alone rather than looping or vanishing.
   const std::string monster(100, 'x');
-  const CardLayout wide = layoutCard(monster.c_str(), kCardTextWidthPx, measureFixed, nullptr);
+  const CardLayout wide = layoutFixed(monster);
   TEST_ASSERT_EQUAL_UINT8(1, wide.lineCount);
   TEST_ASSERT_EQUAL_UINT8(30, wide.scalePercent);
 
-  const CardLayout empty = layoutCard("", kCardTextWidthPx, measureFixed, nullptr);
-  TEST_ASSERT_EQUAL_UINT8(0, empty.lineCount);
-  const CardLayout spaces = layoutCard("   ", kCardTextWidthPx, measureFixed, nullptr);
-  TEST_ASSERT_EQUAL_UINT8(0, spaces.lineCount);
+  TEST_ASSERT_EQUAL_UINT8(0, layoutFixed("").lineCount);
+  TEST_ASSERT_EQUAL_UINT8(0, layoutFixed("   ").lineCount);
   CardLayout out;
-  TEST_ASSERT_FALSE(wrapCard(monster.c_str(), 60, kCardTextWidthPx, measureFixed, nullptr, out));
+  TEST_ASSERT_FALSE(wrapCard(monster.c_str(), 60, kCardTextWidthPx, 3, measureFixed, nullptr, out));
 }
 
 void test_shuffle_bag_shows_every_quote_before_any_repeat() {
@@ -2317,55 +2225,14 @@ void test_shuffle_bag_shows_every_quote_before_any_repeat() {
   TEST_ASSERT_EQUAL_UINT32(kFaceMaxQuotes, capped.count());
 }
 
-void test_spec_constants() {
-  // The numbers the spec names. A deliberate retune changes this test too.
-  TEST_ASSERT_EQUAL_UINT32(2000, kStandStillMs);
-  TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.5f, kKnockPeakG);
-  TEST_ASSERT_EQUAL_UINT32(60, kKnockMaxWidthMs);
-  TEST_ASSERT_EQUAL_UINT32(150, kKnockGapMinMs);
-  TEST_ASSERT_EQUAL_UINT32(400, kKnockGapMaxMs);
-  TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.12f, kKnockQuietG);
-  TEST_ASSERT_EQUAL_UINT32(200, kKnockQuietMs);
-  TEST_ASSERT_EQUAL_UINT32(3, kBurstMaxKeeps);
-  TEST_ASSERT_EQUAL_UINT32(60000, kBurstWindowMs);
-  TEST_ASSERT_EQUAL_UINT32(32, kWordHistorySize);
-  TEST_ASSERT_EQUAL_UINT32(350, kKeepReactionMs);
-  TEST_ASSERT_EQUAL_UINT32(3, kNewSentenceGraceWords);
-  TEST_ASSERT_EQUAL_UINT32(600, kNewSentenceGraceMs);
-  TEST_ASSERT_EQUAL_UINT32(80, kMaxSentenceScanWords);
-  TEST_ASSERT_EQUAL_UINT32(40, kTrimWordsEachSide);
-  TEST_ASSERT_EQUAL_UINT32(1200, kNoteMs);
-  TEST_ASSERT_EQUAL_UINT32(3000, kSwapWindowMs);
-  TEST_ASSERT_EQUAL_UINT32(500, kMaxKeepsakes);
-  TEST_ASSERT_EQUAL_UINT32(30, kCardMaxWords);
-  TEST_ASSERT_EQUAL_UINT32(800, kDeleteHoldMs);
-  TEST_ASSERT_EQUAL_UINT32(64, kFaceMaxQuotes);
-  TEST_ASSERT_EQUAL_UINT32(25, kFaceMaxWords);
-  TEST_ASSERT_EQUAL_UINT32(300000, kQuoteDwellMs);
-  TEST_ASSERT_EQUAL_INT(616, kCardTextWidthPx);
-  const uint8_t scales[] = {60, 48, 38, 30};
-  TEST_ASSERT_EQUAL_UINT8_ARRAY(scales, kCardScalePercents, 4);
-  // Not in the spec; added when the review found what they guard against.
-  TEST_ASSERT_EQUAL_UINT32(40, kKnockSettleMs);
-  TEST_ASSERT_EQUAL_UINT32(800, kSwapGraceMs);
-  TEST_ASSERT_EQUAL_UINT32(1000, kPauseToGestureMs);
-  TEST_ASSERT_EQUAL_UINT32(2000, kReturnNearWords);
-  TEST_ASSERT_TRUE(kKnockSettleMs < kKnockGapMinMs - kKnockMaxWidthMs);  // a knock is over before its partner
-  TEST_ASSERT_TRUE(kMaxMarkdownBytes >= kMaxLineBytes);
-  // The trimmed sentence and its ellipses always fit the text field.
-  TEST_ASSERT_TRUE(kMaxLineBytes > kMaxPathBytes + kMaxTitleBytes + kMaxChapterBytes + kMaxTextBytes + 32);
-}
-
 int main(int, char **) {
   UNITY_BEGIN();
-  RUN_TEST(test_shake_config_is_the_spec);
   RUN_TEST(test_shake_accepts_deliberate_5hz_shake);
   RUN_TEST(test_shake_accepts_4_to_6hz);
   RUN_TEST(test_shake_rejects_walking_and_jogging);
   RUN_TEST(test_shake_rejects_set_down_bump);
   RUN_TEST(test_shake_rejects_duplicated_sample_stream);
   RUN_TEST(test_shake_tolerates_40ms_sample_holes);
-  RUN_TEST(test_shake_refractory_blocks_an_immediate_second_fire);
 
   RUN_TEST(test_knock_accepts_double_knock_on_a_still_bar);
   RUN_TEST(test_knock_rejects_single_knock);
@@ -2375,14 +2242,16 @@ int main(int, char **) {
   RUN_TEST(test_knock_rejects_set_down_bump_and_long_shove);
   RUN_TEST(test_knock_rejects_double_knock_while_the_bar_is_moving);
   RUN_TEST(test_knock_needs_two_seconds_of_stillness);
-  RUN_TEST(test_knock_refractory_and_stale_stream);
+  RUN_TEST(test_knock_has_no_dead_time_and_restarts_after_a_stale_stream);
+  RUN_TEST(test_knock_reports_why_a_candidate_was_rejected);
   RUN_TEST(test_knock_survives_one_sample_hole);
   RUN_TEST(test_knock_accepts_a_rise_over_several_samples_and_a_ringing_decay);
   RUN_TEST(test_knock_rejects_soft_long_and_lone_smeared_knocks);
-  RUN_TEST(test_knock_clear_refractory_keeps_stillness);
 
   RUN_TEST(test_gestures_second_shake_soon_after_the_first_is_heard);
   RUN_TEST(test_gestures_one_long_shake_is_one_keep);
+  RUN_TEST(test_gestures_long_5hz_shake_is_one_detection_before_rest);
+  RUN_TEST(test_swap_window_keep_swap_undo);
   RUN_TEST(test_gestures_swap_window_waits_for_a_shake_in_progress);
   RUN_TEST(test_gestures_second_double_knock_is_heard);
   RUN_TEST(test_elapsed_reads_a_later_stamp_as_not_yet);
@@ -2426,20 +2295,15 @@ int main(int, char **) {
   RUN_TEST(test_quote_line_parsing);
   RUN_TEST(test_file_title_is_safe_for_fat);
   RUN_TEST(test_word_helpers);
+  RUN_TEST(test_tiny_label_folds_latin1);
   RUN_TEST(test_kept_note_names_the_sentence);
   RUN_TEST(test_quote_builder_joins_trims_and_never_overflows);
 
-  RUN_TEST(test_return_near_jump_target);
-  RUN_TEST(test_return_same_book_is_one_open);
-  RUN_TEST(test_return_other_book_restores_destination_first);
-  RUN_TEST(test_return_never_puts_an_old_place_over_a_newer_one);
-  RUN_TEST(test_jump_plan_first_jump_and_demo_text);
-  RUN_TEST(test_jump_plan_keeps_the_first_origin_while_peeking);
-  RUN_TEST(test_jump_plan_starts_over_when_the_reader_has_moved_on);
+  RUN_TEST(test_return_point_restores_dest_only_near_the_jump);
+  RUN_TEST(test_return_point_rejects_a_stale_or_damaged_blob);
 
-  RUN_TEST(test_card_layout_picks_the_largest_scale_that_fits);
-  RUN_TEST(test_card_layout_cuts_what_cannot_fit);
+  RUN_TEST(test_card_layout_fits_the_body_by_area);
+  RUN_TEST(test_card_layout_cuts_only_when_30_percent_overflows);
   RUN_TEST(test_shuffle_bag_shows_every_quote_before_any_repeat);
-  RUN_TEST(test_spec_constants);
   return UNITY_END();
 }
