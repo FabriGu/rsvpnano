@@ -40,6 +40,8 @@ class DisplayManager {
     bool showChapter;
     bool showProgress;
     bool showPreviousSentenceHint;
+    // The status slot holds a note (Lab footer note): drawn in the word colour.
+    bool statusIsNote = false;
   };
 
   struct LibraryItem {
@@ -152,6 +154,10 @@ class DisplayManager {
   void canvasTinyText(const String &text, int x, int y, uint16_t color, int scale);
   void canvasTinyTextCentered(const String &text, int y, uint16_t color, int scale);
   int canvasTinyTextWidth(const String &text, int scale) const;
+  // text cut with "..." to fit maxWidth at scale (unchanged when it fits).
+  String canvasFitTinyText(const String &text, int maxWidth, int scale) const;
+  // The battery label renderMenu draws top right (may be empty).
+  const String &batteryLabel() const { return batteryLabel_; }
   // The reader typeface at scalePercent (100 = the RSVP word size). Glyph edges
   // are anti-aliased against the theme background, not against what is already
   // on the canvas: draw serif text on the background colour.

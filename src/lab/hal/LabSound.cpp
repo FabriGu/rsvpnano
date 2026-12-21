@@ -47,6 +47,40 @@ bool note(uint16_t freqHz, uint16_t durMs, float amp, core::Wave wave) {
 
 bool rest(uint16_t durMs) { return note(0, durMs, 0.0f, core::Wave::Sine); }
 
+bool cue(core::Cue c) {
+  if (!gActive) {
+    return false;
+  }
+  size_t count = 0;
+  const core::CueNote *notes = core::cueNotes(c, count);
+  for (size_t i = 0; i < count; ++i) {
+    const bool queued = notes[i].freqHz == 0
+                            ? rest(notes[i].durMs)
+                            : note(notes[i].freqHz, notes[i].durMs, notes[i].amp, notes[i].wave);
+    if (!queued) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool cueBlocking(core::Cue c) {
+  // Separate from gSequencer: that one belongs to the engine task.
+  static core::NoteSequencer sequencer(audio::kSampleRateHz);
+  sequencer.reset();
+  size_t count = 0;
+  const core::CueNote *notes = core::cueNotes(c, count);
+  for (size_t i = 0; i < count; ++i) {
+    core::Note value;
+    value.freqHz = notes[i].freqHz;
+    value.durMs = notes[i].durMs;
+    value.amp = notes[i].amp;
+    value.wave = notes[i].wave;
+    sequencer.push(value);
+  }
+  return audio::playBlocking(&core::NoteSequencer::renderThunk, &sequencer, core::cueDurationMs(c));
+}
+
 void clear() { gSequencer.clear(); }
 
 bool idle() { return !gActive || gSequencer.idle(); }

@@ -40,7 +40,9 @@ class NoteSequencer {
 
   // Producer side. push() returns false when the queue is full (note dropped).
   bool push(const Note &note);
-  // Drops everything queued and cuts the sounding note (with a short release).
+  // Drops everything queued so far and cuts the sounding note (with a short
+  // release). Notes pushed after clear() are kept, so clear() then push() is
+  // the way to play fresh feedback over stale cues.
   void clear();
   // True when nothing is queued and nothing is sounding. Producer side: a note
   // pushed from this thread is never reported idle before it has played.
@@ -64,6 +66,7 @@ class NoteSequencer {
   std::atomic<uint32_t> head_{0};  // written by the producer
   std::atomic<uint32_t> tail_{0};  // written by the consumer
   std::atomic<uint32_t> clearRequests_{0};
+  std::atomic<uint32_t> clearHead_{0};  // head_ at the latest clear()
   std::atomic<bool> sounding_{false};
 
   std::atomic<uint32_t> clearHandled_{0};

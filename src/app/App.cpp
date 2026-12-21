@@ -1838,6 +1838,7 @@ DisplayManager::ReaderChrome App::readerChrome() const {
 #if RSVP_LAB_ENABLED
     if (labFooterNoteActive()) {
         chrome.showProgress = true;  // the note is drawn in the footer status slot
+        chrome.statusIsNote = true;  // in ink, not footer grey, so it reads as feedback
     }
 #endif
     chrome.showPreviousSentenceHint = !contextViewVisible_ || scrollModeEnabled();

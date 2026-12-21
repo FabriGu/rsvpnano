@@ -7,7 +7,6 @@
 
 #include <WiFi.h>
 
-#include "board/BoardAudio.h"
 #include "lab/LabMode.h"
 #include "lab/LabModes.h"
 #include "lab/LabRegistry.h"
@@ -16,15 +15,14 @@
 #include "lab/hal/LabSound.h"
 #include "lab/hal/MotionSensor.h"
 #include "lab/hal/WallClock.h"
+#include "lab/ui/LabText.h"
+#include "lab/ui/LabUi.h"
 #include "net/WifiConnection.h"
 
 namespace {
 
 constexpr uint32_t kLabClockSyncTimeoutMs = 8000;
 constexpr uint32_t kLabClockSyncPollMs = 100;
-constexpr uint32_t kLabNoticeMs = 1800;
-constexpr uint16_t kLabVolumeCueHz = 880;
-constexpr uint16_t kLabVolumeCueMs = 120;
 constexpr uint32_t kLabVolumeCueWaitMs = 500;
 constexpr uint32_t kLabVolumeCueTailMs = 80;  // let the last DMA buffers play out
 
@@ -306,13 +304,7 @@ public:
         app_.resetReaderTapTracking();
     }
 
-    bool beep() override {
-        if (!Board::Audio::beep()) {
-            Serial.println("[lab] beep failed: speaker unavailable");
-            return false;
-        }
-        return true;
-    }
+    bool cue(lab::core::Cue c) override { return lab::sound::cueBlocking(c); }
 
 private:
     App& app_;
@@ -469,7 +461,7 @@ void App::selectLabMenuItem(uint32_t nowMs) {
         // One tone at the new level: feedback, and the quickest check that the
         // Lab's audio path works at all.
         if (lab::sound::begin()) {
-            lab::sound::note(kLabVolumeCueHz, kLabVolumeCueMs);
+            lab::sound::cue(lab::core::Cue::Beat);
             const uint32_t startMs = millis();
             while (!lab::sound::idle() && millis() - startMs < kLabVolumeCueWaitMs) {
                 lab::sound::tick(millis());
@@ -481,8 +473,9 @@ void App::selectLabMenuItem(uint32_t nowMs) {
             // This row doubles as the audio self-test, so a dead audio path has
             // to be said on screen: without it the new level looks like success.
             Serial.println("[lab] volume saved; speaker unavailable so no test tone");
-            display_.renderStatus("Volume", "Speaker unavailable", "No test tone");
-            delay(kLabNoticeMs);
+            lab::ui::notice(display_, lab::ui::kNoSpeaker, "VOLUME SAVED - NO TEST TONE", "", true);
+            display_.canvasFlush();
+            delay(lab::ui::kProblemNoteMs);
             renderLabMenu();
         }
         return;
@@ -513,8 +506,9 @@ void App::runLabSetClock(uint32_t nowMs) {
     const OtaUpdater::Config config = preferredOtaConfig();
     if (config.wifiSsid.isEmpty()) {
         Serial.println("[lab-clock] set clock: no Wi-Fi network configured");
-        display_.renderStatus("Clock", "Wi-Fi not set", "Settings > Wi-Fi first");
-        delay(kLabNoticeMs);
+        lab::ui::notice(display_, lab::ui::kNoWifi, "CANNOT SET THE CLOCK", lab::ui::kFixWifi, true);
+        display_.canvasFlush();
+        delay(lab::ui::kProblemNoteMs);
         renderLabMenu();
         return;
     }
@@ -526,8 +520,9 @@ void App::runLabSetClock(uint32_t nowMs) {
     if (!connected) {
         net::disconnect();
         Serial.printf("[lab-clock] set clock: could not join %s\n", config.wifiSsid.c_str());
-        display_.renderStatus("Clock", "Wi-Fi failed", config.wifiSsid);
-        delay(kLabNoticeMs);
+        lab::ui::notice(display_, "WI-FI FAILED", config.wifiSsid, "", true);
+        display_.canvasFlush();
+        delay(lab::ui::kProblemNoteMs);
         renderLabMenu();
         return;
     }
@@ -548,8 +543,9 @@ void App::runLabSetClock(uint32_t nowMs) {
 
     if (!synced) {
         Serial.println("[lab-clock] set clock: no answer from the time servers");
-        display_.renderStatus("Clock", "No answer from", "time server");
-        delay(kLabNoticeMs);
+        lab::ui::notice(display_, "NO TIME ANSWER", "TRY AGAIN LATER", "", true);
+        display_.canvasFlush();
+        delay(lab::ui::kProblemNoteMs);
         renderLabMenu();
         return;
     }
@@ -557,9 +553,11 @@ void App::runLabSetClock(uint32_t nowMs) {
     const bool stored = lab::clock::setFromSystemTime();
     char zone[12];
     lab::core::formatTzOffset(lab::clock::tzOffsetMinutes(), zone, sizeof(zone));
-    display_.renderStatus("Clock", lab::clock::formatLocal(true) + " " + zone,
-                          stored ? "Saved to RTC" : "RTC missing - lost at power off");
-    delay(kLabNoticeMs);
+    lab::ui::notice(display_, lab::clock::formatLocal(true) + " " + zone,
+                    stored ? "SAVED TO CLOCK CHIP" : "CLOCK CHIP MISSING - LOST AT POWER OFF", "",
+                    false);
+    display_.canvasFlush();
+    delay(lab::ui::kProblemNoteMs);
     renderLabMenu();
 }
 

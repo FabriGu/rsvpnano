@@ -21,6 +21,8 @@
 #include "lab/core/TouchGesture.h"
 #include "lab/hal/MotionSensor.h"
 #include "lab/hal/WallClock.h"
+#include "lab/ui/LabText.h"
+#include "lab/ui/LabUi.h"
 
 namespace lab {
 
@@ -33,21 +35,21 @@ constexpr uint32_t kGravityTauMs = 120;     // smoothing of the ruler dot
 // delivers one at least every MotionSensor::kDuplicateTimeoutMs (100 ms) even
 // when perfectly still, so this only trips on real read failures.
 constexpr uint32_t kSampleStaleMs = 500;
-constexpr int kTextScale = 2;
-constexpr int kMarginX = 20;
-constexpr int kRulerY = 34;
-constexpr int kRulerHalfHeight = 8;
-constexpr int kDotSize = 12;
-constexpr int kBarY = 90;
+// Layout on the lab::ui grid: header, ruler, three text rows, the HP meter
+// between rows 3 and 4, and the footer (clock left, shake right).
+constexpr int kRulerY = 40;  // clears 26..54, just under the header band
+constexpr int kRulerLeft = ui::kMarginX + 6;
+constexpr int kRulerRight = ui::kRightX - 6;
+constexpr float kRulerTicksG[] = {0.25f, 0.5f, 0.75f, 1.0f};
+constexpr float kRulerFullG = 1.0f;
+constexpr int kRowTilt = ui::bodyRowY(1);      // 52
+constexpr int kRowAccel = ui::bodyRowY(2);     // 74
+constexpr int kBarY = ui::bodyRowY(3) + 2;     // 98
 constexpr int kBarHeight = 12;
+constexpr int kBarTickOverhang = 4;
+constexpr int kRowHighPass = ui::bodyRowY(4);  // 118
 constexpr float kBarFullScaleG = 1.5f;
 constexpr float kBarTicksG[] = {0.6f, 0.9f, 1.2f};  // quake / scatter / strict thresholds
-constexpr int kRowHeader = 4;
-constexpr int kRowTilt = 50;
-constexpr int kRowAccel = 68;
-constexpr int kRowHighPass = 108;
-constexpr int kRowClock = 130;
-constexpr int kRowShake = 150;
 
 class MotionCheckMode final : public Mode {
  public:
@@ -73,6 +75,7 @@ class MotionCheckMode final : public Mode {
     lastSampleMs_ = millis();
     lastRedrawMs_ = nowMs - kRedrawMs;
     tracker_.cancel();
+    tapGuard_.screenChanged(millis());
   }
 
   void exit(Host &) override { MotionSensor::instance().disableGyro(); }
@@ -109,7 +112,8 @@ class MotionCheckMode final : public Mode {
     } else if (event.gesture == Input::Gesture::TouchMove) {
       tracker_.move(event.x, event.y);
     } else if (Input::isTouchReleaseGesture(event.gesture) && tracker_.active()) {
-      if (core::isDeliberateTap(tracker_.release(event.x, event.y, nowMs))) {
+      if (core::isDeliberateTap(tracker_.release(event.x, event.y, nowMs)) &&
+          tapGuard_.accepts(nowMs)) {
         flip_ = !flip_;
         if (host.prefs().putBool(kPrefAxisFlip, flip_) == 0) {
           Serial.println("[lab-motion] could not save lab_xflip");
@@ -123,7 +127,6 @@ class MotionCheckMode final : public Mode {
 
   void render(Host &host, bool) override {
     DisplayManager &display = host.display();
-    const int width = display.canvasWidth();
     const uint16_t word = display.themeWord();
     const uint16_t dim = display.themeDim();
     const uint16_t focus = display.themeFocus();
@@ -138,7 +141,6 @@ class MotionCheckMode final : public Mode {
     const uint32_t nowMs = millis();
     const uint32_t sampleAgeMs = nowMs - lastSampleMs_;
     const bool readFailing = imuOk_ && sampleAgeMs > kSampleStaleMs;
-    display.canvasTinyText("MOTION CHECK", kMarginX, kRowHeader, word, kTextScale);
     if (readFailing) {
       std::snprintf(line, sizeof(line), "IMU READ FAIL  0 HZ");
     } else {
@@ -146,92 +148,79 @@ class MotionCheckMode final : public Mode {
                     gyroOk_ ? "GYRO OK" : (imuOk_ ? "GYRO FAIL" : "GYRO -"),
                     static_cast<int>(sensor.measuredRateHz() + 0.5f));
     }
-    display.canvasTinyText(line, width - kMarginX - display.canvasTinyTextWidth(line, kTextScale),
-                           kRowHeader, imuOk_ && gyroOk_ && !readFailing ? dim : focus, kTextScale);
+    ui::header(display, "MOTION CHECK", line, imuOk_ && gyroOk_ && !readFailing ? dim : focus);
 
     // Ruler: the dot sits where a ball would roll to.
-    const int rulerLeft = kMarginX + kDotSize;
-    const int rulerRight = width - kMarginX - kDotSize;
-    const int rulerCenter = (rulerLeft + rulerRight) / 2;
-    const int rulerHalf = (rulerRight - rulerLeft) / 2;
-    display.canvasFillRect(rulerLeft, kRulerY, rulerRight - rulerLeft, 1, dim);
-    for (int tick = -4; tick <= 4; ++tick) {
-      const int tickX = rulerCenter + (rulerHalf * tick) / 4;
-      const int half = tick == 0 ? kRulerHalfHeight : kRulerHalfHeight / 2;
-      display.canvasFillRect(tickX, kRulerY - half, 1, half * 2 + 1, dim);
-    }
     const float longG = core::clampf(gravityLongAxis_.value(), -1.0f, 1.0f);
-    if (haveSample_ && !readFailing) {
-      const int dotX = rulerCenter + static_cast<int>(longG * static_cast<float>(rulerHalf));
-      display.canvasFillRect(dotX - kDotSize / 2, kRulerY - kDotSize / 2, kDotSize, kDotSize, focus);
-    }
+    ui::tiltRuler(display, kRulerLeft, kRulerRight, kRulerY, kRulerTicksG,
+                  sizeof(kRulerTicksG) / sizeof(kRulerTicksG[0]), kRulerFullG, longG,
+                  haveSample_ && !readFailing);
 
     if (!imuOk_) {
-      display.canvasTinyText("NO MOTION SENSOR FOUND - MOTION MODES WILL NOT WORK", kMarginX, kRowTilt,
-                             focus, kTextScale);
+      ui::text(display, String(ui::kNoMotionSensor) + " - MOTION MODES WILL NOT WORK", ui::kMarginX,
+               kRowTilt, focus);
     } else if (readFailing) {
       // Stale readings are hidden on purpose: frozen numbers and a still dot
       // look exactly like a healthy sensor lying on a table.
       std::snprintf(line, sizeof(line), "NO SAMPLE FOR %lu S - IMU STOPPED ANSWERING",
                     static_cast<unsigned long>(sampleAgeMs / 1000));
-      display.canvasTinyText(line, kMarginX, kRowTilt, focus, kTextScale);
-      display.canvasTinyText("READINGS HIDDEN - SERIAL LOG: (LAB-IMU)", kMarginX, kRowAccel, focus,
-                             kTextScale);
+      ui::text(display, line, ui::kMarginX, kRowTilt, focus);
+      ui::text(display, "READINGS HIDDEN - SERIAL LOG: (LAB-IMU)", ui::kMarginX, kRowAccel, focus);
     } else {
       const float total = core::length(core::Vec3{sample_.ax, sample_.ay, sample_.az});
       std::snprintf(line, sizeof(line), "TILT %+03d DEG  FLIP %s  DOT CLIMBS? TAP",
                     static_cast<int>(std::lround(core::tiltDegrees(longG, total))), flip_ ? "ON" : "OFF");
-      display.canvasTinyText(line, kMarginX, kRowTilt, word, kTextScale);
+      ui::text(display, line, ui::kMarginX, kRowTilt, word);
 
       std::snprintf(line, sizeof(line), "AX %+.2f AY %+.2f AZ %+.2f", sample_.ax, sample_.ay, sample_.az);
-      display.canvasTinyText(line, kMarginX, kRowAccel, word, kTextScale);
+      ui::text(display, line, ui::kMarginX, kRowAccel, word);
       if (sample_.hasGyro) {
         std::snprintf(line, sizeof(line), "GYRO %+04d %+04d %+04d",
                       static_cast<int>(sample_.gx), static_cast<int>(sample_.gy),
                       static_cast<int>(sample_.gz));
-        display.canvasTinyText(line, width - kMarginX - display.canvasTinyTextWidth(line, kTextScale),
-                               kRowAccel, dim, kTextScale);
+        ui::textRight(display, line, ui::kRightX, kRowAccel, dim);
       }
 
-      // High-pass bar against the thresholds the picks use.
-      const int barLeft = kMarginX;
-      const int barWidth = width - 2 * kMarginX;
+      // High-pass meter against the thresholds the picks use.
+      const int barLeft = ui::kMarginX;
+      const int barWidth = ui::kRightX - ui::kMarginX;
       const float highPass = detector_.lastHighPassG();
-      const int fill = static_cast<int>(core::clampf(highPass / kBarFullScaleG, 0.0f, 1.0f) *
-                                        static_cast<float>(barWidth));
+      ui::meter(display, barLeft, kBarY, barWidth, kBarHeight, highPass / kBarFullScaleG, word);
       const int peakX = barLeft + static_cast<int>(core::clampf(peakG_ / kBarFullScaleG, 0.0f, 1.0f) *
                                                    static_cast<float>(barWidth - 2));
-      display.canvasFillRect(barLeft, kBarY + kBarHeight, barWidth, 1, dim);
-      display.canvasFillRect(barLeft, kBarY, fill, kBarHeight, word);
       display.canvasFillRect(peakX, kBarY, 2, kBarHeight, focus);
       for (float tickG : kBarTicksG) {
         const int tickX = barLeft + static_cast<int>(tickG / kBarFullScaleG * static_cast<float>(barWidth));
-        display.canvasFillRect(tickX, kBarY - 4, 1, kBarHeight + 8, dim);
+        display.canvasFillRect(tickX, kBarY - kBarTickOverhang, 1, kBarHeight + 2 * kBarTickOverhang,
+                               dim);
       }
       std::snprintf(line, sizeof(line), "HP %.2f G  PEAK %.2f  TICKS .6 .9 1.2 G", highPass, peakG_);
-      display.canvasTinyText(line, kMarginX, kRowHighPass, dim, kTextScale);
+      ui::text(display, line, ui::kMarginX, kRowHighPass, dim);
     }
 
-    // Clock.
+    // Footer: the clock on the left, the default detector (0.9 g, 3 crossings)
+    // on the right.
+    char shake[32];
+    uint16_t shakeColor = dim;
+    if (shakeSeen_) {
+      const uint32_t agoMs = nowMs - shakeMs_;
+      std::snprintf(shake, sizeof(shake), "SHAKE %lu.%lu S AGO",
+                    static_cast<unsigned long>(agoMs / 1000), static_cast<unsigned long>((agoMs % 1000) / 100));
+      shakeColor = agoMs < 1000 ? focus : word;
+    } else {
+      std::snprintf(shake, sizeof(shake), "%s", detector_.suspect(nowMs) ? "SHAKE: ALMOST..." : "SHAKE: NONE YET");
+    }
     if (clock::valid()) {
       std::snprintf(line, sizeof(line), "CLOCK %s  %s", clock::formatLocal(true).c_str(),
                     clock::rtcPresent() ? "RTC OK" : "RTC MISSING");
-      display.canvasTinyText(line, kMarginX, kRowClock, dim, kTextScale);
+      ui::footer(display, line, dim, shake);
     } else {
-      display.canvasTinyText(clock::rtcPresent() ? "CLOCK NOT SET - LAB > SET CLOCK"
-                                                 : "CLOCK NOT SET - RTC MISSING",
-                             kMarginX, kRowClock, focus, kTextScale);
+      std::snprintf(line, sizeof(line), "%s - %s", ui::kClockNotSet,
+                    clock::rtcPresent() ? ui::kFixClock : "RTC MISSING");
+      ui::footer(display, line, focus, shake);
     }
-
-    // Shake: the default detector (0.9 g, 3 alternating crossings).
-    if (shakeSeen_) {
-      const uint32_t agoMs = nowMs - shakeMs_;
-      std::snprintf(line, sizeof(line), "SHAKE %lu.%lu S AGO (0.9 G X3)",
-                    static_cast<unsigned long>(agoMs / 1000), static_cast<unsigned long>((agoMs % 1000) / 100));
-      display.canvasTinyText(line, kMarginX, kRowShake, agoMs < 1000 ? focus : word, kTextScale);
-    } else {
-      display.canvasTinyText(detector_.suspect(nowMs) ? "SHAKE: ALMOST..." : "SHAKE: NONE YET - SHAKE IT",
-                             kMarginX, kRowShake, dim, kTextScale);
+    if (shakeColor != dim) {  // footer() draws its right field dim: recolour a fresh shake
+      ui::textRight(display, shake, ui::kRightX, ui::kFooterTextY, shakeColor);
     }
 
     display.canvasFlush();
@@ -241,6 +230,7 @@ class MotionCheckMode final : public Mode {
   core::ShakeDetector detector_;
   core::LowPass gravityLongAxis_;
   core::TouchTracker tracker_;
+  core::TapGuard tapGuard_;
   MotionSample sample_;
   bool imuOk_ = false;
   bool gyroOk_ = false;

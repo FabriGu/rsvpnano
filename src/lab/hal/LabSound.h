@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 
+#include "lab/core/Cues.h"
 #include "lab/core/NoteSequencer.h"
 
 // Cue sounds for modes that only need beeps and chimes: a queue of notes played
@@ -19,6 +20,13 @@ bool active();
 bool note(uint16_t freqHz, uint16_t durMs, float amp = 0.6f,
           core::Wave wave = core::Wave::Sine);
 bool rest(uint16_t durMs);
+// Queues one palette cue (lab/core/Cues.h). False when not active or the queue
+// is full. For fresh feedback over stale notes: clear() first, then cue().
+bool cue(core::Cue c);
+// Plays a cue synchronously without the engine task, at Lab Volume (cut at
+// audio::kBlockingMaxMs). For the reader side, where no mode is open. False,
+// with a Serial message, when the speaker is unavailable or the engine runs.
+bool cueBlocking(core::Cue c);
 // Drops everything queued and cuts the current note.
 void clear();
 // True when nothing is queued or sounding.

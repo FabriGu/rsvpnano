@@ -5,7 +5,9 @@ LCD 3.49, both revisions). It is compiled only where `RSVP_LAB_ENABLED=1`;
 other boards build without any of it and keep their menus unchanged.
 
 Start with `src/lab/README.md` for how a mode plugs in and which files each
-pick owns. This page is the contract.
+pick owns. This page is the contract. How a Lab screen looks, sounds and
+reacts (grid, type, palette, gestures, cues, notices) is
+[docs/lab-style.md](lab-style.md), backed by `src/lab/ui/LabUi.h`.
 
 ## Where it lives in the UI
 
@@ -71,7 +73,7 @@ closes the mode without calling `onTextEntry`.
   paused or playing; `onReaderLeave()` runs when the reader is left for a menu,
   standby, sleep or power off. `ReaderHookHost` offers word access,
   `seekAndReplay`, `showFooterNote` (shown even while playing), `cancelTouch`
-  and `beep`.
+  and `cue(core::Cue)` (a palette cue at Lab Volume, blocking for its length).
 - `lab::keepsakeStandbyFace()`: Settings > Display > Screensaver cycles Life,
   Maze, Voronoi, **Quotes**, Screen off. `begin()` returning `false` falls back
   to Life.
@@ -140,7 +142,7 @@ audio, the gyro and Wi-Fi on every way out of a mode.
 
 | Where | Who | Speaker | Motion sensor | Wi-Fi | SD |
 |---|---|---|---|---|---|
-| Reader | Keepsake capture (reader hook) | `Board::Audio::beep` | accelerometer | - | `/keepsakes` |
+| Reader | Keepsake capture (reader hook) | `lab::sound::cueBlocking` (Confirm) | accelerometer | - | `/keepsakes` |
 | Lab > Rainstick | | `lab::audio` (own synth) | accelerometer | - | - |
 | Lab > Bar Crawl | | `lab::sound` | accelerometer | - | - |
 | Lab > Light Brush | | `lab::sound` | accelerometer + gyro | - | - |
@@ -149,8 +151,10 @@ audio, the gyro and Wi-Fi on every way out of a mode.
 | Lab > Motion check | | - | accelerometer + gyro | - | - |
 | Standby, "Quotes" | Keepsake face | - | - | - | `/keepsakes` (read) |
 
-- The beep sets the codec volume to its own level on every call and the Lab
-  audio engine sets its level on every start, so neither inherits the other's.
+- The app beep (`Board::Audio::beep`, focus timer) sets the codec volume to
+  its own level on every call (`Es8311::prepareOutput`), and the Lab audio
+  engine, including the reader's blocking Keepsake cue, sets Lab Volume on
+  every start, so neither inherits the other's.
 - Pager and Companion Sync both serve port 80; Pager closes its server, mDNS
   and the radio in `exit()`, and Sync cannot be reached without leaving it.
 - Memory, rev1 (rev2 is the same): RAM 115,680 of 327,680 bytes static
@@ -184,13 +188,14 @@ constant to change if it is off.
      `src/lab/core/ShakeDetector.h` (each pick has its own config).
    - Slowly rotate the bar: the three GYRO numbers move and return to about 0
      (`MotionSensor::kGyroDpsPerLsb`).
-2. **Lab > Volume.** Each tap plays one tone at the new level. A
-   "Speaker unavailable" notice means the Lab audio path did not start: see
+2. **Lab > Volume.** Each tap plays one tone (the Beat cue) at the new level.
+   A `NO SPEAKER` notice means the Lab audio path did not start: see
    the serial log (`[lab-audio]`). No notice and no tone: check the speaker. Too loud or quiet: `lab::audio::kDacLevels`.
-   The reader's own beep is unchanged and stays at its old level.
+   The focus timer's beep is unchanged and stays at its old level; the
+   Keepsake confirm in the reader now plays at Lab Volume.
 3. **Lab > Set clock (Wi-Fi)**, after choosing a network in Settings > Wi-Fi.
-   It should show the local date and time and `Saved to RTC`. Power-cycle and
-   open Motion check: the `CLOCK` line must still be right. `RTC MISSING`:
+   It should show the local date and time and `SAVED TO CLOCK CHIP`. Power-cycle and
+   open Motion check: the `CLOCK` line must still be right. `RTC MISSING` (or `CLOCK CHIP MISSING` after setting it):
    check `WaveshareLcd349::RtcWiring::kAddress`. Set **Time zone** first; there
    is no daylight-saving rule.
 4. **Each mode row** opens its mode (no row is a stub any more). In every

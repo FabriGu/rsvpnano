@@ -16,6 +16,18 @@ constexpr int kGestureTapSlopPx = 26;
 // Slightly above Input's own 300 ms tap limit, measured on the same clock.
 constexpr uint32_t kGestureDeliberateTapMaxMs = 350;
 
+// A tap that lands within this long of a screen change was aimed at the old
+// screen: ignore it (docs/lab-style.md section 5).
+constexpr uint32_t kTapGuardMs = 300;
+
+// Call screenChanged() on every screen change and ask accepts() before acting
+// on a tap. Unsigned subtraction, so it survives millis() wrapping.
+struct TapGuard {
+  uint32_t changedMs = 0;
+  void screenChanged(uint32_t now) { changedMs = now; }
+  bool accepts(uint32_t now) const { return now - changedMs >= kTapGuardMs; }
+};
+
 // What a finished touch amounted to. Exactly one of isTap / isHSwipe / isVSwipe
 // is true, or none (a drag that was neither).
 struct TouchGesture {

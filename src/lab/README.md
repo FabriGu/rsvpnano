@@ -43,13 +43,20 @@ they never touch the same files.
 
 ## Shared helpers
 
+How a screen should look, sound and react: [docs/lab-style.md](../../docs/lab-style.md).
+
 | Header | What it gives you |
 |---|---|
+| `ui/LabUi.h` | `lab::ui`: the grid, scale, alpha and timing constants; `text`, `textRight`, `textCentered`, `header`, `footer`, `footerNote`, `notice`, `outlineRect`, `meter`, `tiltRuler` (draw only, never flush) |
+| `ui/LabText.h`, `core/TinyText.h` | canonical strings (`kNoMotionSensor`, `kBackToLab`, ...); `core::tinyTextOk` to `static_assert` your own literals |
+| `core/LabFormat.h` | `formatSeconds`, `formatDuration`, `formatCountdown`, `formatAge`, `formatDate` |
+| `core/Cues.h` | `core::Cue` palette; play with `lab::sound::cue(c)` (or `cueBlocking` outside a mode) |
+| `core/TouchGesture.h` `TapGuard` | `screenChanged(now)` on every screen change, `accepts(now)` before a tap (300 ms) |
 | `hal/MotionSensor.h` | `MotionSensor::instance()`: `begin`, `poll` (new samples only), `enableGyro`; `lab::longAxisG` |
 | `core/ShakeDetector.h` | shake detection with named thresholds, `onsetMs`, `suspect` |
 | `core/MotionMath.h`, `core/Rng.h` | time-based low-pass, tilt, seeded random numbers |
 | `hal/AudioEngine.h` | `lab::audio::start(fn, ctx)`, `stop`, `heartbeat` for a synth callback |
-| `hal/LabSound.h`, `core/NoteSequencer.h` | `lab::sound::note / rest / tick` for cue sounds |
+| `hal/LabSound.h`, `core/NoteSequencer.h` | `lab::sound::cue / note / rest / clear / tick` for cue sounds |
 | `hal/WallClock.h`, `core/ClockMath.h` | `lab::clock::valid`, `epochUtc`, `localDayNumber`, `formatLocal` |
 | `LabListMenu.h`, `core/TouchGesture.h` | a menu like the app's; tap / swipe classification |
-| `display/DisplayManager.h` | `canvas*` drawing, `flushColumnsDirect`, theme colours |
+| `display/DisplayManager.h` | `canvas*` drawing, `canvasFitTinyText`, `batteryLabel`, `flushColumnsDirect`, theme colours |

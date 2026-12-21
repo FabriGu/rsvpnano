@@ -37,6 +37,15 @@ bool running();
 // than kHeartbeatTimeoutMs the task fades to silence instead of droning.
 void heartbeat(uint32_t nowMs);
 
+// Plays durationMs (capped at kBlockingMaxMs) of fn synchronously on the main
+// thread, at Lab Volume, with the same limiter as the task, then silences the
+// output. For short cues where no task is running (the reader's Keepsake
+// confirm). False, with a Serial message, while the engine runs or when the
+// speaker is unavailable. Blocks for about durationMs.
+constexpr uint32_t kBlockingMaxMs = 250;
+constexpr uint32_t kBlockingWriteTimeoutMs = 50;
+bool playBlocking(RenderFn fn, void *ctx, uint32_t durationMs);
+
 // Lab-wide volume (pref lab_vol), applied at the next start() and, when
 // running, immediately.
 void setVolumeLevel(uint8_t level);

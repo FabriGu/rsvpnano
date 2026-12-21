@@ -260,10 +260,16 @@ bool shouldDrawInvertedGlyph(char c) {
   return invertedPunctuationBaseByte(LatinText::byteValue(c), base);
 }
 
+// The ticker view shows progress, never the note, so its status stays grey.
+DisplayManager::ReaderChrome withoutNote(DisplayManager::ReaderChrome chrome) {
+  chrome.statusIsNote = false;
+  return chrome;
+}
+
 String readerChromeKey(const DisplayManager::ReaderChrome &chrome) {
   return String(chrome.showBattery ? 1 : 0) + String(chrome.showChapter ? 1 : 0) +
          String(chrome.showProgress ? 1 : 0) +
-         String(chrome.showPreviousSentenceHint ? 1 : 0);
+         String(chrome.showPreviousSentenceHint ? 1 : 0) + String(chrome.statusIsNote ? 1 : 0);
 }
 
 int baseGlyphHeightForTypeface(DisplayManager::ReaderTypeface typeface) {
@@ -1624,7 +1630,7 @@ void DisplayManager::drawFooter(const String &chapterLabel, const String &status
     const int rightX =
         std::max(kReaderChromeMarginX, kDisplayWidth - kReaderChromeMarginX - statusWidth);
     maxChapterWidth = std::max(0, rightX - kReaderChromeMarginX - 18);
-    drawTinyTextAt(status, rightX, y, footerColor(), kTinyScale);
+    drawTinyTextAt(status, rightX, y, chrome.statusIsNote ? wordColor() : footerColor(), kTinyScale);
   }
 
   if (chrome.showChapter) {
@@ -2179,7 +2185,7 @@ void DisplayManager::renderWordTickerView(const std::vector<ContextWord> &words,
       drawTinyTextCentered(overlayText, overlayY, focusColor(), kTinyScale);
     }
     if (showFooter) {
-      drawFooter(chapterLabel, String(progressPercent) + "%", chrome);
+      drawFooter(chapterLabel, String(progressPercent) + "%", withoutNote(chrome));
     }
     if (chrome.showPreviousSentenceHint) {
       drawPreviousSentenceHint();
@@ -2265,7 +2271,7 @@ void DisplayManager::renderWordTickerView(const std::vector<ContextWord> &words,
     drawTinyTextCentered(overlayText, overlayY, focusColor(), kTinyScale);
   }
   if (showFooter) {
-    drawFooter(chapterLabel, String(progressPercent) + "%", chrome);
+    drawFooter(chapterLabel, String(progressPercent) + "%", withoutNote(chrome));
   }
   if (chrome.showPreviousSentenceHint) {
     drawPreviousSentenceHint();
@@ -3544,6 +3550,10 @@ void DisplayManager::canvasTinyTextCentered(const String &text, int y, uint16_t 
 
 int DisplayManager::canvasTinyTextWidth(const String &text, int scale) const {
   return measureTinyTextWidth(text, std::max(1, scale));
+}
+
+String DisplayManager::canvasFitTinyText(const String &text, int maxWidth, int scale) const {
+  return fitTinyText(text, std::max(0, maxWidth), std::max(1, scale));
 }
 
 void DisplayManager::canvasSerifText(const String &text, int x, int y, uint16_t color,

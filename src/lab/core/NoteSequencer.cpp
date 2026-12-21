@@ -27,7 +27,11 @@ bool NoteSequencer::push(const Note &note) {
   return true;
 }
 
-void NoteSequencer::clear() { clearRequests_.fetch_add(1, std::memory_order_release); }
+void NoteSequencer::clear() {
+  // Record where the queue ends now; render() drops up to there only.
+  clearHead_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
+  clearRequests_.fetch_add(1, std::memory_order_release);
+}
 
 // Called from the producer thread while render() may be running on the audio
 // task. The order of the loads matters: the ring is read BEFORE sounding_, and
@@ -48,6 +52,7 @@ void NoteSequencer::reset() {
   head_.store(0, std::memory_order_relaxed);
   tail_.store(0, std::memory_order_relaxed);
   clearHandled_.store(clearRequests_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  clearHead_.store(0, std::memory_order_relaxed);
   sounding_.store(false, std::memory_order_release);
   framesLeft_ = 0;
   framesTotal_ = 0;
@@ -80,13 +85,21 @@ void NoteSequencer::render(int16_t *mono, size_t frames) {
     return;
   }
 
-  // A clear() empties the queue as of now and shortens the sounding note to its
-  // release tail, so the cut is click-free.
+  // A clear() empties the queue as of the clear() call (notes pushed after it
+  // stay) and shortens the sounding note to its release tail, so the cut is
+  // click-free. The tail only ever moves forward: if this task already popped
+  // past the clear point, there is nothing left to drop.
   const uint32_t clearRequests = clearRequests_.load(std::memory_order_acquire);
   if (clearRequests != clearHandled_.load(std::memory_order_relaxed)) {
-    tail_.store(head_.load(std::memory_order_acquire), std::memory_order_release);
-    if (framesLeft_ > releaseFrames_) {
-      framesLeft_ = releaseFrames_;
+    const uint32_t tail = tail_.load(std::memory_order_relaxed);
+    const uint32_t head = head_.load(std::memory_order_acquire);
+    const uint32_t clearHead = clearHead_.load(std::memory_order_acquire);
+    // Otherwise the sounding note was pushed after the clear: leave it alone.
+    if (((clearHead - tail) & kRingMask) <= ((head - tail) & kRingMask)) {
+      tail_.store(clearHead, std::memory_order_release);
+      if (framesLeft_ > releaseFrames_) {
+        framesLeft_ = releaseFrames_;
+      }
     }
     clearHandled_.store(clearRequests, std::memory_order_release);
   }

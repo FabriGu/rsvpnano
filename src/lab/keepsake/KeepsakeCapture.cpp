@@ -270,7 +270,7 @@ void KeepsakeCapture::swapToPrevious(ReaderHookHost &host) {
 void KeepsakeCapture::confirm(ReaderHookHost &host, const KeepSpan &span, const char *playingNote,
                               const char *pausedPrefix) {
   if (soundOn_) {
-    host.beep();  // the host logs a missing speaker; the note and replay still confirm
+    host.cue(lab::core::Cue::Confirm);  // a missing speaker is logged; the note and replay still confirm
   }
   if (host.isPlaying()) {
     host.seekAndReplay(span.start);

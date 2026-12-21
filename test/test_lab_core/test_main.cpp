@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -7,10 +8,13 @@
 #include <vector>
 
 #include "lab/core/ClockMath.h"
+#include "lab/core/Cues.h"
+#include "lab/core/LabFormat.h"
 #include "lab/core/MotionMath.h"
 #include "lab/core/NoteSequencer.h"
 #include "lab/core/Rng.h"
 #include "lab/core/ShakeDetector.h"
+#include "lab/core/TinyText.h"
 #include "lab/core/TouchGesture.h"
 
 using lab::core::ShakeConfig;
@@ -751,6 +755,144 @@ void test_touch_tracker_lifecycle() {
   TEST_ASSERT_FALSE(tracker.release(5, 5, 2100).isTap);
 }
 
+// clear() then push() is how a mode plays fresh feedback over stale cues: the
+// clear must drop only what was queued before it.
+void test_note_sequencer_clear_keeps_notes_pushed_after_it() {
+  lab::core::NoteSequencer sequencer;
+  sequencer.push({880, 1000, 1.0f, lab::core::Wave::Sine});
+  sequencer.push({660, 1000, 1.0f, lab::core::Wave::Sine});
+  std::vector<int16_t> block(240);
+  sequencer.render(block.data(), block.size());
+  sequencer.clear();
+  TEST_ASSERT_TRUE(sequencer.push({1319, 90, 1.0f, lab::core::Wave::Sine}));
+  sequencer.render(block.data(), block.size());  // release tail of the old note, then the new one
+  sequencer.render(block.data(), block.size());
+  int peak = 0;
+  for (int16_t sample : block) {
+    peak = std::max(peak, std::abs(static_cast<int>(sample)));
+  }
+  TEST_ASSERT_TRUE(peak > 1000);
+  TEST_ASSERT_FALSE(sequencer.idle());
+  for (int i = 0; i < 8; ++i) {  // 90 ms = 1440 frames: done well within 8 blocks
+    sequencer.render(block.data(), block.size());
+  }
+  TEST_ASSERT_TRUE(sequencer.idle());  // the 660 Hz note stayed dropped
+}
+
+void test_lab_format_seconds_and_durations() {
+  char out[24];
+  TEST_ASSERT_EQUAL_UINT32(4, lab::core::formatSeconds(41234, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("41.2", out);
+  lab::core::formatSeconds(0, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("0.0", out);
+
+  lab::core::formatDuration(0, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("0S", out);
+  lab::core::formatDuration(59, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("59S", out);
+  lab::core::formatDuration(60, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("1M", out);
+  lab::core::formatDuration(3 * 3600 + 59, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("3H", out);
+
+  lab::core::formatAge(0, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("NOW", out);
+  lab::core::formatAge(59, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("NOW", out);
+  lab::core::formatAge(60, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("1M AGO", out);
+  lab::core::formatAge(150, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("2M AGO", out);
+
+  // Truncates into a small buffer and reports what it wrote.
+  char tiny[3];
+  TEST_ASSERT_EQUAL_UINT32(2, lab::core::formatAge(150, tiny, sizeof(tiny)));
+  TEST_ASSERT_EQUAL_STRING("2M", tiny);
+  TEST_ASSERT_EQUAL_UINT32(0, lab::core::formatAge(150, tiny, 0));
+}
+
+void test_lab_format_countdown_and_date() {
+  char out[24];
+  lab::core::formatCountdown(0, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("0:00", out);
+  lab::core::formatCountdown(65, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("1:05", out);
+  lab::core::formatCountdown(3599, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("59:59", out);
+  lab::core::formatCountdown(3600, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("1H", out);
+
+  const int32_t newYearsEve = lab::core::daysFromCivil(2026, 12, 31);
+  TEST_ASSERT_EQUAL_UINT32(10, lab::core::formatDate(newYearsEve, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("2026-12-31", out);
+  lab::core::formatDate(newYearsEve + 1, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("2027-01-01", out);
+  lab::core::formatDate(lab::core::daysFromCivil(2026, 12, 20), out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("2026-12-20", out);
+}
+
+void test_cue_palette_rules() {
+  using lab::core::Cue;
+  const Cue all[] = {Cue::Tick, Cue::Confirm, Cue::Refused, Cue::Chime, Cue::Urgent, Cue::Beat,
+                     Cue::Go, Cue::Success, Cue::SuccessShort, Cue::Done, Cue::Error};
+  for (Cue cue : all) {
+    size_t count = 0;
+    const lab::core::CueNote *notes = lab::core::cueNotes(cue, count);
+    TEST_ASSERT_NOT_NULL(notes);
+    TEST_ASSERT_TRUE(count > 0);
+    TEST_ASSERT_TRUE(count < lab::core::kNoteQueueSize);  // fits the sequencer queue
+    uint32_t total = 0;
+    for (size_t i = 0; i < count; ++i) {
+      total += notes[i].durMs;
+      TEST_ASSERT_TRUE(notes[i].durMs > 0);
+      if (notes[i].freqHz == 0) {
+        continue;  // a rest
+      }
+      TEST_ASSERT_TRUE(notes[i].amp > 0.0f);
+      TEST_ASSERT_TRUE(notes[i].amp <= 0.8f);
+      if (notes[i].freqHz < lab::core::kCueSquareBelowHz) {
+        TEST_ASSERT_TRUE(notes[i].wave == lab::core::Wave::Square);
+      }
+    }
+    TEST_ASSERT_EQUAL_UINT32(total, lab::core::cueDurationMs(cue));
+    TEST_ASSERT_TRUE(total <= 1000);
+  }
+  TEST_ASSERT_TRUE(lab::core::cueDurationMs(Cue::Confirm) <= 120);
+  TEST_ASSERT_EQUAL_UINT32(240, lab::core::cueDurationMs(Cue::SuccessShort));
+  TEST_ASSERT_EQUAL_UINT32(560, lab::core::cueDurationMs(Cue::Error));
+}
+
+void test_tap_guard() {
+  lab::core::TapGuard guard;
+  guard.screenChanged(1000);
+  TEST_ASSERT_FALSE(guard.accepts(1000));
+  TEST_ASSERT_FALSE(guard.accepts(1299));
+  TEST_ASSERT_TRUE(guard.accepts(1300));
+  // millis() wraps after 49.7 days.
+  guard.screenChanged(0xFFFFFF00u);
+  TEST_ASSERT_FALSE(guard.accepts(0xFFFFFF00u + 299u));
+  TEST_ASSERT_FALSE(guard.accepts(43u));  // 299 ms after, across the wrap
+  TEST_ASSERT_TRUE(guard.accepts(44u));   // 300 ms after
+}
+
+void test_tiny_text_checker() {
+  static_assert(lab::core::tinyTextOk("BOOT FOR LAB LIST"), "accepted");
+  static_assert(!lab::core::tinyTextOk("TODAY'S RUN"), "apostrophe banned");
+  TEST_ASSERT_TRUE(lab::core::tinyTextOk("BOOT FOR LAB LIST"));
+  TEST_ASSERT_TRUE(lab::core::tinyTextOk("RUN 41.2 S  BEST 39.8"));
+  TEST_ASSERT_TRUE(lab::core::tinyTextOk("lower case is drawn as caps"));
+  TEST_ASSERT_FALSE(lab::core::tinyTextOk("TODAY'S"));
+  TEST_ASSERT_FALSE(lab::core::tinyTextOk("A = B"));
+  TEST_ASSERT_FALSE(lab::core::tinyTextOk("BACK\\SLASH"));
+  TEST_ASSERT_FALSE(lab::core::tinyTextOk(nullptr));
+  const char fortyThree[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFG";
+  const char fortyFour[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGH";
+  TEST_ASSERT_EQUAL_UINT32(43, std::strlen(fortyThree));
+  TEST_ASSERT_EQUAL_UINT32(44, std::strlen(fortyFour));
+  TEST_ASSERT_TRUE(lab::core::tinyTextOk(fortyThree));
+  TEST_ASSERT_FALSE(lab::core::tinyTextOk(fortyFour));
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
 
@@ -789,6 +931,13 @@ int main(int, char **) {
 
   RUN_TEST(test_touch_gesture_classification);
   RUN_TEST(test_touch_tracker_lifecycle);
+
+  RUN_TEST(test_note_sequencer_clear_keeps_notes_pushed_after_it);
+  RUN_TEST(test_lab_format_seconds_and_durations);
+  RUN_TEST(test_lab_format_countdown_and_date);
+  RUN_TEST(test_cue_palette_rules);
+  RUN_TEST(test_tap_guard);
+  RUN_TEST(test_tiny_text_checker);
 
   return UNITY_END();
 }

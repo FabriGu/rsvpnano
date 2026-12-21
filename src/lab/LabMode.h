@@ -5,6 +5,7 @@
 
 #include "board/BoardTypes.h"
 #include "input/Input.h"
+#include "lab/core/Cues.h"
 
 class DisplayManager;
 
@@ -159,7 +160,9 @@ class ReaderHookHost {
   // Drops the touch in progress so a finger on the glass cannot scrub or change
   // WPM. Hold-to-play keeps playing.
   virtual void cancelTouch() = 0;
-  virtual bool beep() = 0;  // false (and logged) when the speaker is unavailable
+  // Plays a palette cue at Lab Volume, blocking for its length (Confirm: 90 ms).
+  // False (and logged) when the speaker is unavailable.
+  virtual bool cue(core::Cue c) = 0;
 };
 
 // Runs alongside the reader (Keepsake capture). update() is called every loop
