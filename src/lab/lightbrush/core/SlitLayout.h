@@ -10,9 +10,9 @@
 namespace lab::lightbrush {
 
 struct SlitLayout {
-  int imageStart = 0;                 // first logical x that carries the picture
-  int imageLength = kWandLengthPx;    // how many x carry it
-  bool topAtHighX = false;            // row 0 sits at the x = 639 end
+  int imageStart = 0;                               // first logical x that carries the picture
+  int imageLength = kWandLengthPx - kGripInsetPx;   // how many x carry it
+  bool topAtHighX = false;                          // row 0 sits at the x = 639 end
 };
 
 // The slit band [top, bottom) for a width in pixels, centred on kSlitCenterY.
@@ -21,24 +21,28 @@ inline void slitBand(int slitPx, int &top, int &bottom) {
   bottom = top + slitPx;
 }
 
-// With the grip inset the picture uses the pixels nearest the top end and the
-// kGripInsetPx at the hand (bottom) end stay black.
-inline SlitLayout makeLayout(bool topAtHighX, bool gripInset) {
+// The picture uses the pixels nearest the top end; the kGripInsetPx at the
+// hand (bottom) end stay black.
+inline SlitLayout makeLayout(bool topAtHighX) {
   SlitLayout layout;
   layout.topAtHighX = topAtHighX;
-  layout.imageLength = gripInset ? kWandLengthPx - kGripInsetPx : kWandLengthPx;
   layout.imageStart = topAtHighX ? kWandLengthPx - layout.imageLength : 0;
   return layout;
 }
 
-// Image row 0..6 shown at logical x, or -1 where the bar stays black.
+// Image row 0..6 shown at logical x, or -1 where the bar stays black: outside
+// the picture, and the last kRowGapPx of every row cell (the dark gap between
+// rows that gives the photo its dot-matrix look).
 inline int rowForX(const SlitLayout &layout, int x) {
   const int offset = x - layout.imageStart;
   if (offset < 0 || offset >= layout.imageLength || layout.imageLength <= 0) {
     return -1;
   }
   const int fromTop = layout.topAtHighX ? layout.imageLength - 1 - offset : offset;
-  return fromTop * kStripRows / layout.imageLength;
+  const int row = fromTop * kStripRows / layout.imageLength;
+  // First offset of the next cell: the smallest f with f * 7 / length > row.
+  const int cellEnd = ((row + 1) * layout.imageLength + kStripRows - 1) / kStripRows;
+  return fromTop >= cellEnd - kRowGapPx ? -1 : row;
 }
 
 // Which end is up, from gravity along the long side (lab::longAxisG: positive

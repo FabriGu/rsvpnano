@@ -9,51 +9,6 @@ namespace lab::lightbrush {
 
 using core::Vec3;
 
-// "Is the bar being held still?" over a sliding window of gyro samples, and
-// the mean of that window, which is the gyro bias. Used for the mandatory bias
-// capture in the countdown and for the stillness wait before a repeat take.
-class StillnessWindow {
- public:
-  // Enough for kRearmStillMs at the IMU poll rate (125 Hz) with room to spare.
-  static constexpr int kCapacity = 160;
-  // The window counts as covered when its oldest sample is at least
-  // windowMs - kCoverSlackMs old (samples arrive up to kMaxSampleGapMs apart).
-  static constexpr uint32_t kCoverSlackMs = kMaxSampleGapMs + 10;
-  static constexpr int kMinSamples = 8;
-
-  void reset(uint32_t windowMs, float maxSpreadDps = kBiasMaxSpreadDps, float maxDriftDps = kBiasMaxDriftDps);
-  void feed(float gx, float gy, float gz, uint32_t tMs);
-
-  // True when the window is covered by samples with no gap over
-  // kMaxSampleGapMs, no axis moved more than the allowed spread, and no axis'
-  // mean shifted more than the allowed drift between the two halves. Zero-mean
-  // shake (hand tremor) passes; a bar being moved or still settling does not.
-  bool still() const;
-  // Mean gyro reading over the window: the bias, valid when still().
-  Vec3 mean() const;
-  // Largest per-axis (max - min) in the window.
-  float spreadDps() const;
-  // Largest per-axis |mean of the older half - mean of the newer half|.
-  float driftDps() const;
-  int count() const { return count_; }
-
- private:
-  struct Entry {
-    float gx;
-    float gy;
-    float gz;
-    uint32_t tMs;
-  };
-  const Entry &entry(int index) const { return ring_[(head_ + index) % kCapacity]; }
-
-  Entry ring_[kCapacity] = {};
-  int head_ = 0;   // oldest entry
-  int count_ = 0;
-  uint32_t windowMs_ = kBiasWindowMs;
-  float maxSpreadDps_ = kBiasMaxSpreadDps;
-  float maxDriftDps_ = kBiasMaxDriftDps;
-};
-
 enum class SweepState : uint8_t {
   Idle,        // begin*() not called yet
   Waiting,     // READY: armed, waiting for the sweep to start
@@ -66,8 +21,9 @@ enum class SweepState : uint8_t {
 
 struct SweepParams {
   int columns = 0;                    // N, at least 1
-  float sweepDeg = kSweepDegDefault;  // S; clamped to kSweepDegMin..kSweepDegMax
-  bool mirror = false;                // paint the last column first
+  float sweepDeg = kSweepDegMin;      // S; clamped to kSweepDegMin..kSweepDegMax
+  // IMU read to light on the panel: the lead is rate x latency.
+  uint16_t latencyMs = kLatencyStepsMs[kLatencyDefaultIndex];
   // +1 or -1: only a sweep that turns this way starts a pass (repeat takes,
   // so the return swing cannot start one). 0: either way.
   int requiredDirection = 0;
@@ -76,7 +32,7 @@ struct SweepParams {
 // What the slit should show right now.
 struct SlitCommand {
   bool lit = false;
-  int column = 0;  // strip column, mirror already applied; 0 when dark
+  int column = 0;  // tracker column 0..N-1 in sweep order; 0 when dark
 
   bool operator==(const SlitCommand &other) const { return lit == other.lit && column == other.column; }
   bool operator!=(const SlitCommand &other) const { return !(*this == other); }
@@ -127,8 +83,12 @@ class SweepTracker {
   // kArmTimeoutMs counts from it. Waiting again after a false start passes the
   // ORIGINAL value, so a twitching bar cannot keep itself armed for ever.
   void beginGyro(const SweepParams &params, const Vec3 &biasDps, const Vec3 &gravityUnit, uint32_t readyUs);
-  // Timed pace: starts painting at once, column = floor(elapsed / duration * N).
+  // Timed pace: painting at once, but the slit stays dark for kTimedLeadInMs;
+  // then column = floor(elapsed / duration * N), elapsed from the lead-in end.
   void beginTimed(const SweepParams &params, uint32_t durationMs, uint32_t nowUs);
+  // Gyro pace after a false start: waiting again with the same parameters,
+  // bias, gravity and READY time.
+  void restartWaiting() { beginGyro(params_, bias_, gravity_, beginUs_); }
 
   // One gyro sample (dps) with its micros() timestamp. Ignored in timed pace.
   void feedGyro(float gx, float gy, float gz, uint32_t tUs);
@@ -153,10 +113,9 @@ class SweepTracker {
 
   float yawRateDps() const { return yawRate_; }
   float yawDeg() const { return yaw_; }             // signed, since painting started
-  float usedAngleDeg() const { return used_; }      // swept + lead, what the column comes from
-  bool behind() const { return behind_; }           // back over ground already painted
-  int direction() const { return direction_; }      // 0 until latched
-  int column() const { return column_; }            // before mirroring
+  // The pass's direction: the sign of the sweep that started it (or the one
+  // required), from the moment painting starts. 0 in timed pace.
+  int direction() const { return direction_; }
   float progress() const;                           // 0..1 of the columns shown so far
   SweepStats stats() const;
 
@@ -164,11 +123,12 @@ class SweepTracker {
   void resetPass(const SweepParams &params, uint32_t nowUs);
   void startPainting(uint32_t tUs, float rate);
   void finish(SweepState state, uint32_t tUs);
-  int mapColumn(int column) const { return params_.mirror ? params_.columns - 1 - column : column; }
+  float leadSeconds() const { return static_cast<float>(params_.latencyMs) / 1000.0f; }
 
   SweepParams params_;
   SweepState state_ = SweepState::Idle;
   bool timed_ = false;
+  bool leadIn_ = false;  // timed: still dark before column 0
   uint32_t durationUs_ = 0;
   Vec3 bias_;
   Vec3 gravity_;

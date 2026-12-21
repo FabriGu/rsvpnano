@@ -1,33 +1,27 @@
-// Lab > Light Brush: a light-painting wand. Stand the bar upright, sweep it
-// past a camera on a long exposure, and the picture (text, a book line or a
-// pattern) is played one column at a time through a thin lit slit.
-//
-// This file is the state machine. The decisions live in core/ (host-tested),
-// the setup screen's words in LightBrushMenu, the drawing in LightBrushSlit.
-// See docs/lab/light-brush.md.
-//
-//   SETUP -> (PAINT row) -> COUNTDOWN -> READY/PAINT -> DONE -> re-arm
-//
-// While armed the screen is black except for the slit, touch is ignored and
-// every button is consumed (BOOT or PWR tap: back to SETUP). On the setup
-// screen no run is live, so the buttons keep their Lab meaning (BOOT tap:
-// Lab list).
+// Lab > Light Brush (docs/lab/light-brush.md): the phase machine only. Logic in
+// core/ (host-tested), screens in LightBrushScreen, IMU in LightBrushMotion,
+// slit and backlight in LightBrushSlit.
+//   SETUP (swipe: source, swipe up: OPTIONS, tap: arm)
+//     -> COUNTDOWN -> READY (wait, paint) -> REARM -> READY ... -> SETUP
+// Armed: black but for the slit, touch ignored, every button consumed (BOOT
+// or PWR tap: back to SETUP). On SETUP the buttons keep their Lab meaning.
+#include <cmath>
+
 #include "display/DisplayManager.h"
 #include "lab/LabListMenu.h"
 #include "lab/LabModes.h"
-#include "lab/core/MotionMath.h"
+#include "lab/core/TouchGesture.h"
 #include "lab/hal/LabSound.h"
 #include "lab/hal/MotionSensor.h"
-#include "lab/lightbrush/LightBrushMenu.h"
+#include "lab/lightbrush/LightBrushMotion.h"
+#include "lab/lightbrush/LightBrushScreen.h"
 #include "lab/lightbrush/LightBrushSettings.h"
 #include "lab/lightbrush/LightBrushSlit.h"
-#include "lab/lightbrush/core/ColumnPacer.h"
-#include "lab/lightbrush/core/LightBrushTuning.h"
 #include "lab/lightbrush/core/PaintPlan.h"
 #include "lab/lightbrush/core/Patterns.h"
-#include "lab/lightbrush/core/SlitLayout.h"
+#include "lab/lightbrush/core/ResultLine.h"
 #include "lab/lightbrush/core/SweepTracker.h"
-#include "lab/lightbrush/core/TextStrip.h"
+#include "lab/ui/LabUi.h"
 
 namespace lab {
 
@@ -43,30 +37,27 @@ class LightBrushMode final : public Mode {
 
   void enter(Host &host, uint32_t) override {
     settings_.load(host.prefs());
-    axisFlip_ = host.prefs().getBool(kPrefAxisFlip, false);
-    MotionSensor &sensor = MotionSensor::instance();
-    imuOk_ = sensor.begin();
-    // Left on while the mode is open: the setup screen has to say whether gyro
-    // pace is possible, and a warm gyro has a steadier bias.
-    gyroOk_ = imuOk_ && sensor.enableGyro();
-    if (!gyroOk_) {
+    imuAxisFlip_ = host.prefs().getBool(kPrefAxisFlip, false);
+    // Left on while open: setup shows the pace, and a warm gyro is steadier.
+    setup_ = SetupView();
+    setup_.settings = &settings_;
+    setup_.strip = &strip_;
+    setup_.gyroOk = BrushMotion::startGyro(imuOk_);
+    if (!setup_.gyroOk) {
       Serial.println("[lab-brush] gyro unavailable: timed pace only");
     }
+    setup_.soundOk = sound::begin();  // here, so the no-speaker note shows at once
+    if (!setup_.soundOk) {
+      Serial.println("[lab-brush] speaker unavailable: watch the flashes");
+    }
     phase_ = Phase::Setup;
-    advancedPage_ = false;
-    notice_ = "";
-    hasStats_ = false;
-    soundFailed_ = false;
-    entered_ = true;
-    rebuildMenu(host, RowPaint);
+    buildStrip();
+    touch_.cancel();
+    tapGuard_.screenChanged(millis());  // the framework renders next
   }
 
-  // The single cleanup; safe to call twice.
+  // The single cleanup; every step is safe to repeat.
   void exit(Host &host) override {
-    if (!entered_) {
-      return;
-    }
-    entered_ = false;
     phase_ = Phase::Setup;
     MotionSensor::instance().disableGyro();
     sound::end();
@@ -74,52 +65,56 @@ class LightBrushMode final : public Mode {
   }
 
   void update(Host &host, uint32_t) override {
-    // millis(), not the loop's timestamp: arming blocks for a while (gyro
-    // settle, a full black frame) and every timer here starts after that.
+    // millis(), not the loop's timestamp: arming blocks for a black frame.
     const uint32_t now = millis();
     sound::tick(now);
     if (!armed()) {
-      finishCues(now);
+      updateSetupChrome(host, now);
       return;
     }
-
-    // update() is not called while a notice (low battery) is on screen. Coming
-    // back from that is not a sensor fault and not a sweep: count down again.
+    // No update() during a notice (low battery): no fault, no sweep, recount.
     const bool loopStalled = now - lastUpdateMs_ > kLoopStallMs;
     lastUpdateMs_ = now;
     if (loopStalled) {
-      lastGyroSampleMs_ = now;
+      motion_.markFresh(now);
       slit_.blackScreen(host.display());
-      onSlit_ = SlitCommand();
       startCountdown(now);
       return;
     }
-
-    pollMotion(now);
-    if (plan_.pace == Pace::Gyro && now - lastGyroSampleMs_ > kSampleStaleMs) {
+    MotionSample sample;
+    if (imuOk_ && motion_.poll(now, sample) && phase_ == Phase::Ready) {
+      tracker_.feedGyro(sample.gx, sample.gy, sample.gz, sample.tUs);
+    }
+    if (plan_.pace == Pace::Gyro && motion_.gyroStale(now)) {
       Serial.println("[lab-brush] no gyro sample for 500 ms while armed");
-      failArmed(host, kNoticeImuStopped);
+      failArmed(host, kProblemImuStopped);
       return;
     }
     switch (phase_) {
       case Phase::Countdown: updateCountdown(host, now); break;
-      case Phase::Sweep: updateSweep(host, now); break;
+      case Phase::Ready: updateSweep(host, now); break;
       case Phase::Rearm: updateRearm(host, now); break;
-      case Phase::Setup: break;
+      default: break;
+    }
+    if (armed()) {
+      const bool ready = phase_ == Phase::Ready;
+      const bool candidate = ready && tracker_.waiting() && std::fabs(tracker_.yawRateDps()) >= kStartRateDps;
+      slit_.backlight(host.display(),
+                      backlightFor(phase_ == Phase::Countdown, ready && tracker_.painting(), candidate));
     }
   }
 
   void render(Host &host, bool full) override {
-    if (!armed()) {
-      menu_.render(host.display());
-      return;
-    }
-    // Armed: black only, never chrome. Whatever painted over the screen also
-    // wiped the slit, so it is drawn again on the next loop.
-    if (full) {
-      slit_.blackScreen(host.display());
-      onSlit_ = SlitCommand();
-      flashOn_ = false;
+    DisplayManager &display = host.display();
+    if (phase_ == Phase::Setup) {
+      drawSetup(display, setup_, millis());
+      display.canvasFlush();
+    } else if (phase_ == Phase::Options) {
+      menu_.render(display);
+    } else if (full) {
+      // Armed: black only; the slit is drawn again on the next loop.
+      slit_.blackScreen(display);
+      countdown_.forgetFlash();
     }
   }
 
@@ -127,19 +122,29 @@ class LightBrushMode final : public Mode {
     if (armed()) {
       return;  // a hand on the glass is how the bar is held
     }
-    const ListMenu::Action action = menu_.onTouch(event, nowMs);
-    if (action == ListMenu::Action::Moved) {
+    const bool options = phase_ == Phase::Options;
+    const ListMenu::Action action = options ? menu_.onTouch(event, nowMs) : ListMenu::Action::None;
+    core::TouchGesture gesture;
+    if (!touchReleased(touch_, event, nowMs, gesture)) {
+      return;
+    }
+    // Held by its glass: only a quick tap, well after a screen change, acts.
+    const bool deliberate = core::isDeliberateTap(gesture) && tapGuard_.accepts(nowMs);
+    if (options && action == ListMenu::Action::Moved) {
+      cue(core::Cue::Tick);
       menu_.render(host.display());
-    } else if (action == ListMenu::Action::Selected && event.gesture == Input::Gesture::Tapped) {
-      // A quick tap only (Input's own rule: 300 ms, 20 px). ListMenu also
-      // calls a finger that rested and lifted a tap, and this bar is held by
-      // its screen: back on this page after a run, shifting the grip must not
-      // start another run or change a setting.
-      if (advancedPage_) {
-        selectAdvanced(host);
-      } else {
-        selectMain(host);
+    } else if (options) {
+      if (action == ListMenu::Action::Selected && deliberate) {
+        selectOption(host);
       }
+    } else if (gesture.isHSwipe) {
+      nextSource(host, gesture.dx < 0 ? 1 : -1);
+    } else if (gesture.isVSwipe) {
+      phase_ = Phase::Options;
+      menu_.setItems(optionRows(settings_, plan()), OptText);
+      refresh(host);
+    } else if (deliberate) {
+      arm(host);
     }
   }
 
@@ -148,384 +153,200 @@ class LightBrushMode final : public Mode {
     const bool power = Input::hasControl(event.controls, Input::InputPower);
     const bool tap = event.gesture == Input::Gesture::ShortPressed;
     if (armed()) {
-      // Everything is consumed so a grip cannot drop the bar into standby
-      // mid-sweep (BOOT hold and triple tap are swallowed).
+      // All consumed, so a grip cannot send the bar to standby mid-sweep.
       if (tap && (boot || power)) {
-        leaveArmed(host, "", false);
+        cue(core::Cue::Tick);  // abort
+        leaveArmed(host);
       }
       return true;
     }
-    // Setup screen: no run is live, so nothing is consumed and BOOT tap goes
-    // back to the Lab list as in every other mode. Only the PAINT row arms.
-    return false;
+    if (phase_ == Phase::Options && tap && boot) {
+      showSetup(host);
+      return true;
+    }
+    return false;  // setup: BOOT tap is the Lab list, PWR tap the main menu
   }
 
   void onTextEntry(Host &host, const String &value, bool committed) override {
     if (!committed) {
-      return;
+      return;  // back on the options list; the framework repaints it
     }
-    char clean[kMaxTextChars + 1];
-    if (normaliseText(value.c_str(), clean, sizeof(clean)) == 0) {
-      notice_ = kNoticeTextEmpty;
-    } else {
-      settings_.text = clean;
-      notice_ = "";
-      bool saved = saveText(host.prefs(), settings_.text);
-      if (settings_.source != Source::Text) {
-        // Typing a text means wanting to paint it.
-        settings_.source = Source::Text;
-        saved = saveChoice(host.prefs(), kPrefSource, static_cast<uint8_t>(settings_.source)) && saved;
-      }
-      if (!saved) {
-        notice_ = kNoticeNotSaved;
-      }
+    const uint32_t now = millis();
+    const TextResult result = applyText(settings_, host.prefs(), value);
+    if (result != TextResult::Saved) {
+      setNote(setup_, result == TextResult::Empty ? kNoteEmptyText : kNoteNotSaved,
+              result == TextResult::NotSaved, now);
     }
-    rebuildMenu(host, RowText);  // the framework repaints on the next loop
+    buildStrip();
+    phase_ = Phase::Setup;  // the framework repaints on the next loop
+    tapGuard_.screenChanged(now);
   }
 
  private:
-  enum class Phase : uint8_t { Setup, Countdown, Sweep, Rearm };
+  enum class Phase : uint8_t { Setup, Options, Countdown, Ready, Rearm };
 
-  bool armed() const { return phase_ != Phase::Setup; }
+  bool armed() const { return phase_ != Phase::Setup && phase_ != Phase::Options; }
+  PacePlan plan() const { return planPace(settings_.pace, setup_.gyroOk); }
 
-  // --- Setup screen --------------------------------------------------------
-
-  size_t paintTextLength(Host &host) const {
-    char clean[kMaxTextChars + 1];
-    const String &text = settings_.source == Source::BookLine ? host.reader().sentence : settings_.text;
-    return normaliseText(text.c_str(), clean, sizeof(clean));
+  // Fresh feedback only: drop anything still queued first.
+  static void cue(core::Cue c) {
+    sound::clear();
+    sound::cue(c);
   }
 
-  PacePlan currentPlan(Host &host) const {
-    return planPace(settings_.pace, settings_.source, paintTextLength(host), gyroOk_);
+  // One full repaint per screen change.
+  void refresh(Host &host) {
+    tapGuard_.screenChanged(millis());
+    touch_.cancel();
+    render(host, true);
   }
 
-  void rebuildMenu(Host &host, size_t selected) {
-    if (advancedPage_) {
-      menu_.setItems(advancedRows(settings_), selected);
+  void showSetup(Host &host) {
+    phase_ = Phase::Setup;
+    refresh(host);
+  }
+
+  void updateSetupChrome(Host &host, uint32_t now) {
+    if (phase_ != Phase::Setup) {
       return;
     }
-    SetupView view;
-    view.plan = currentPlan(host);
-    view.gyroOk = gyroOk_;
-    view.soundFailed = soundFailed_;
-    if (settings_.source == Source::BookLine) {
-      char preview[kMaxTextChars + 1];
-      normaliseText(host.reader().sentence.c_str(), preview, sizeof(preview));
-      view.bookPreview = preview;
+    const uint8_t bands = updateSetupTimers(host.display(), setup_, now);
+    if ((bands & kBandHeader) != 0) {
+      host.display().canvasFlushBand(0, ui::kHeaderBottom);
     }
-    view.status = statusLine(notice_, hasStats_, stats_);
-    menu_.setItems(mainRows(settings_, view), selected);
+    if ((bands & kBandFooter) != 0) {
+      host.display().canvasFlushBand(ui::kFooterTop, ui::kScreenH);
+    }
   }
 
-  void refresh(Host &host) {
-    rebuildMenu(host, menu_.selected());
-    menu_.render(host.display());
+  // What you see is what paints: built on source, text or colour changes only.
+  void buildStrip() {
+    lightbrush::buildStrip(settings_.source, settings_.text.c_str(), settings_.rainbow,
+                           &DisplayManager::tinyGlyphRows, micros() | 1u, strip_);
   }
 
-  void selectMain(Host &host) {
-    Preferences &prefs = host.prefs();
-    bool saved = true;
-    switch (menu_.selected()) {
-      case RowPaint:
-        arm(host);
-        return;
-      case RowText:
+  void nextSource(Host &host, int step) {
+    cue(core::Cue::Tick);
+    if (!stepSource(settings_, host.prefs(), step)) {
+      setNote(setup_, kNoteNotSaved, true, millis());
+    }
+    buildStrip();
+    drawSetupBody(host.display(), setup_);
+    drawSetupFooter(host.display(), setup_);
+    host.display().canvasFlushBand(ui::kBodyTop, ui::kScreenH);
+  }
+
+  void selectOption(Host &host) {
+    const size_t row = menu_.selected();
+    const OptionResult result = applyOption(settings_, host.prefs(), row, setup_.gyroOk);
+    if (row == OptColor) {
+      buildStrip();
+    }
+    switch (result) {
+      case OptionResult::EditText:
         if (!host.requestTextEntry("Light Brush", "Text to paint", settings_.text, kMaxTextChars)) {
-          notice_ = kNoticeNoKeyboard;
-          refresh(host);
+          setNote(setup_, kNoteKeyboardFailed, true, millis());
+          showSetup(host);
         }
         return;
-      case RowSource:
-        settings_.source = static_cast<Source>((static_cast<uint8_t>(settings_.source) + 1) %
-                                               static_cast<uint8_t>(Source::Count));
-        saved = saveChoice(prefs, kPrefSource, static_cast<uint8_t>(settings_.source));
-        break;
-      case RowPace: {
-        const PaceReason reason = currentPlan(host).reason;
-        if (reason == PaceReason::LongText || reason == PaceReason::BookLine) {
-          return;  // forced; the row says why
-        }
-        settings_.pace = nextPace(settings_.pace, gyroOk_);
-        saved = saveChoice(prefs, kPrefPace, static_cast<uint8_t>(settings_.pace));
-        break;
-      }
-      case RowAdvanced:
-        advancedPage_ = true;
-        rebuildMenu(host, AdvSlit);
+      case OptionResult::Refused: cue(core::Cue::Refused); return;
+      case OptionResult::Back: showSetup(host); return;
+      case OptionResult::NotSaved:  // it still applies until power off
+        setNote(setup_, kNoteNotSaved, true, millis());
+        showSetup(host);
+        return;
+      case OptionResult::Changed:
+        cue(core::Cue::Confirm);
+        menu_.setItems(optionRows(settings_, plan()), row);
         menu_.render(host.display());
         return;
-      case RowBack:
-        host.requestExit();
-        return;
-      case RowStatus:
-      default:
-        return;
-    }
-    notice_ = saved ? "" : kNoticeNotSaved;
-    refresh(host);
-  }
-
-  void selectAdvanced(Host &host) {
-    const size_t row = menu_.selected();
-    if (row >= AdvBack) {
-      advancedPage_ = false;
-      rebuildMenu(host, RowAdvanced);
-      menu_.render(host.display());
-      return;
-    }
-    if (!toggleAdvanced(settings_, host.prefs(), row)) {
-      // The change still applies until power off; say that it was not kept.
-      notice_ = kNoticeNotSaved;
-      advancedPage_ = false;
-      rebuildMenu(host, RowStatus);
-      menu_.render(host.display());
-      return;
-    }
-    refresh(host);
-  }
-
-  // --- Arming --------------------------------------------------------------
-
-  bool buildStrip(Host &host) {
-    switch (settings_.source) {
-      case Source::Rainbow:
-        makeRainbow(strip_);
-        return true;
-      case Source::Comet:
-        makeComet(strip_, micros() | 1u);
-        return true;
-      case Source::TestCard:
-        makeTestCard(strip_);
-        return true;
-      case Source::BookLine:
-      case Source::Text:
-      default: {
-        const bool book = settings_.source == Source::BookLine;
-        const String &text = book ? host.reader().sentence : settings_.text;
-        if (rasteriseText(text.c_str(), &DisplayManager::tinyGlyphRows, kWhite, strip_) == 0) {
-          notice_ = book ? kNoticeNoBookLine : kNoticeNoText;
-          return false;
-        }
-        if (settings_.rainbow) {
-          colourByColumn(strip_);
-        }
-        return true;
-      }
     }
   }
 
   void arm(Host &host) {
-    if (armed()) {
+    if (strip_.columns == 0) {
+      cue(core::Cue::Refused);
       return;
     }
-    notice_ = "";
-    advancedPage_ = false;
-    if (!buildStrip(host)) {
-      rebuildMenu(host, RowStatus);
-      menu_.render(host.display());
-      return;
-    }
-
-    MotionSensor &sensor = MotionSensor::instance();
-    imuOk_ = sensor.begin();
-    const bool wantedGyro = currentPlan(host).pace == Pace::Gyro;
-    // "Enable the gyro if needed": a no-op when it is still on from enter(),
-    // a fresh start when something reset the chip in between, and another
-    // try (about 250 ms) when it did not start before, so one bad read at
-    // enter() does not mean timed pace until the mode is reopened.
-    gyroOk_ = imuOk_ && sensor.enableGyro();
-    plan_ = currentPlan(host);
-    if (wantedGyro && !gyroOk_) {
-      // Never paint a gyro pass without a gyro: say so and let the next PAINT
-      // run timed.
-      notice_ = kNoticeNoGyro;
+    // Restarts a reset chip; a missing gyro stays missing (WYSIWYG pace).
+    const bool hadGyro = setup_.gyroOk;
+    setup_.gyroOk = hadGyro && BrushMotion::startGyro(imuOk_);
+    if (hadGyro && !setup_.gyroOk) {
       Serial.println("[lab-brush] gyro refused at arm: timed pace only");
-      rebuildMenu(host, RowStatus);
-      menu_.render(host.display());
+      cue(core::Cue::Refused);
+      refresh(host);  // now says NO GYRO and TIMED
       return;
     }
-
-    soundFailed_ = !sound::begin();
-    if (soundFailed_) {
-      Serial.println("[lab-brush] speaker unavailable: countdown is the red flashes only");
-    }
-    DisplayManager &display = host.display();
-    display.setBrightnessPercent(100);  // once; never changed per column
-    applyLayout();
-    slit_.blackScreen(display);
-    onSlit_ = SlitCommand();
-
+    plan_ = plan();
+    setup_.problem = nullptr;
+    setup_.note = nullptr;
     passes_ = 0;
     requiredDirection_ = 0;
-    haveSample_ = false;
-    cuesIdle_ = false;
-    gravity_.reset();
-    Serial.printf("[lab-brush] armed source=%s pace=%s cols=%d sweep=%d slit=%d\n", sourceLabel(settings_.source),
-                  paceLabel(plan_.pace), strip_.columns, static_cast<int>(settings_.sweepDeg()),
-                  settings_.slitPx());
+    slit_.configure(settings_.slitPx(), sensedTopAtHighX_ != settings_.flip);
+    slit_.forgetBacklight();
     const uint32_t now = millis();
-    lastGyroSampleMs_ = now;
+    motion_.reset(now);
     lastUpdateMs_ = now;
+    logArm(settings_, plan_, strip_.columns);
     startCountdown(now);
+    refresh(host);  // the black frame
   }
 
-  // Back to the setup screen from any armed state.
-  void leaveArmed(Host &host, const char *notice, bool letCuesFinish) {
-    phase_ = Phase::Setup;
-    notice_ = notice;
-    if (!letCuesFinish) {
-      sound::clear();
-      sound::end();
-    }
+  void leaveArmed(Host &host) {
     host.display().setBrightnessPercent(host.userBrightnessPercent());
-    advancedPage_ = false;
-    rebuildMenu(host, notice_.isEmpty() ? static_cast<size_t>(RowPaint) : static_cast<size_t>(RowStatus));
-    menu_.render(host.display());
+    showSetup(host);
   }
 
-  // A run that ends in a fault has to be heard: the screen with the reason on
-  // it faces the camera, not the person holding the bar.
-  void failArmed(Host &host, const char *notice) {
-    // Queued behind whatever cue is still playing; no clear(), which would
-    // drop this note too.
-    sound::note(kErrorHz, kErrorNoteMs, kErrorAmp, core::Wave::Square);
-    leaveArmed(host, notice, true);
-  }
-
-  // On the setup screen with the last cues still playing: stop the audio
-  // engine once they are out of the speaker, not merely rendered.
-  void finishCues(uint32_t now) {
-    if (!sound::active() || !sound::idle()) {
-      cuesIdle_ = false;
-      return;
-    }
-    if (!cuesIdle_) {
-      cuesIdle_ = true;
-      cuesIdleSinceMs_ = now;
-    } else if (now - cuesIdleSinceMs_ >= kCueTailMs) {
-      cuesIdle_ = false;
-      sound::end();
-    }
+  // Heard, since the reason on screen faces the camera. Queued, not cleared.
+  void failArmed(Host &host, const char *problem) {
+    sound::cue(core::Cue::Error);
+    setup_.problem = problem;
+    leaveArmed(host);
   }
 
   void startCountdown(uint32_t now) {
     phase_ = Phase::Countdown;
-    countdownStartMs_ = now;
-    beepsDone_ = 0;
-    flashOn_ = false;
-    stillness_.reset(kBiasWindowMs);
+    countdown_.start(now);
+    motion_.restartStillness(kBiasWindowMs);
   }
-
-  // --- Motion --------------------------------------------------------------
-
-  void pollMotion(uint32_t now) {
-    if (!imuOk_) {
-      return;
-    }
-    MotionSample sample;
-    if (!MotionSensor::instance().poll(now, sample)) {
-      return;
-    }
-    const float dtMs = haveSample_ ? static_cast<float>(sample.tMs - lastSampleMs_) : 0.0f;
-    lastSampleMs_ = sample.tMs;
-    haveSample_ = true;
-    gravity_.update(sample.ax, sample.ay, sample.az, dtMs, kGravityTauMs);
-    if (!sample.hasGyro) {
-      return;
-    }
-    lastGyroSampleMs_ = sample.tMs;
-    stillness_.feed(sample.gx, sample.gy, sample.gz, sample.tMs);
-    if (phase_ == Phase::Sweep) {
-      tracker_.feedGyro(sample.gx, sample.gy, sample.gz, sample.tUs);
-    }
-  }
-
-  bool gravityUsable() const {
-    const float g = core::length(gravity_.value());
-    return gravity_.primed() && g >= kGravityMinG && g <= kGravityMaxG;
-  }
-
-  // Which end is up decides where image row 0 goes. Taken when the countdown
-  // ends (the bar is in its painting pose then, unlike at the PAINT tap).
-  void senseTopEnd(Host &host) {
-    if (gravity_.primed()) {
-      MotionSample sample;
-      sample.ax = gravity_.value().x;
-      sample.ay = gravity_.value().y;
-      sample.az = gravity_.value().z;
-      sensedTopAtHighX_ = senseTopAtHighX(longAxisG(sample, host.orientation(), axisFlip_), sensedTopAtHighX_);
-    }
-    applyLayout();
-  }
-
-  // lb_flip swaps whatever the sensor (or the last known end) says.
-  void applyLayout() { slit_.configure(settings_.slitPx(), sensedTopAtHighX_ != settings_.flip, settings_.grip); }
-
-  // --- Armed states --------------------------------------------------------
 
   void updateCountdown(Host &host, uint32_t now) {
-    DisplayManager &display = host.display();
-    const uint32_t elapsed = now - countdownStartMs_;
-    if (flashOn_ && now - flashStartMs_ >= kCountdownFlashMs) {
-      slit_.solid(display, kBlack);
-      flashOn_ = false;
-    }
-    if (beepsDone_ < kCountdownBeeps) {
-      if (elapsed >= beepsDone_ * kCountdownIntervalMs) {
-        sound::note(kCountdownHz, kCountdownNoteMs);
-        // The same beat for the eye, so it works with no speaker.
-        slit_.solid(display, kCountdownFlashColor);
-        flashOn_ = true;
-        flashStartMs_ = millis();
-        ++beepsDone_;
-      }
+    if (!countdown_.update(host.display(), slit_, now)) {
       return;
     }
-    const uint32_t countdownMs = kCountdownBeeps * kCountdownIntervalMs;
-    if (elapsed < countdownMs || flashOn_) {
-      return;
+    if (readyToLatch()) {
+      latchAndGo(host);
+    } else if (countdown_.elapsedMs(now) >= kCountdownMs + kBiasRetryMs) {
+      motion_.logStillness("bias not captured");  // never a zero-bias fallback
+      failArmed(host, kProblemHoldStill);
     }
+  }
 
-    if (plan_.pace == Pace::Gyro) {
-      // Bias is mandatory: wait for stillness, then give up. Never zero bias.
-      if (!stillness_.still() || !gravityUsable()) {
-        if (elapsed >= countdownMs + kBiasRetryMs) {
-          Serial.printf("[lab-brush] bias not captured: spread %.1f dps, drift %.1f dps over %d samples\n",
-                        stillness_.spreadDps(), stillness_.driftDps(), stillness_.count());
-          failArmed(host, kNoticeHoldStill);
-        }
-        return;
-      }
-      bias_ = stillness_.mean();
-      gravityUnit_ = core::normalized(gravity_.value());
+  // Timed pace needs no bias; gyro pace needs a still bar and a sane gravity.
+  bool readyToLatch() const { return plan_.pace != Pace::Gyro || motion_.readyForBias(); }
+
+  // Bias and top end, then READY on Go: wait for a sweep, or the timed clock.
+  void latchAndGo(Host &host) {
+    sensedTopAtHighX_ = motion_.topAtHighX(host.orientation(), imuAxisFlip_, sensedTopAtHighX_);
+    slit_.configure(settings_.slitPx(), sensedTopAtHighX_ != settings_.flip);  // lb_flip swaps it
+    sound::cue(core::Cue::Go);
+    if (plan_.pace == Pace::Timed) {
+      tracker_.beginTimed(sweepParams(), kTimedMs, micros());
+    } else {
+      tracker_.beginGyro(sweepParams(), motion_.bias(), motion_.gravityUnit(), micros());
     }
-    senseTopEnd(host);
-    startSweep();
+    slit_.resetPacing();
+    orderSet_ = false;
+    phase_ = Phase::Ready;
   }
 
   SweepParams sweepParams() const {
     SweepParams params;
     params.columns = strip_.columns;
-    params.sweepDeg = settings_.sweepDeg();
-    params.mirror = settings_.mirror;
+    params.sweepDeg = sweepDegFor(strip_.columns, settings_.wide);
+    params.latencyMs = settings_.latencyMs();
     params.requiredDirection = requiredDirection_;  // 0 on the first pass
     return params;
-  }
-
-  // READY: the go note, then the tracker waits for the sweep (gyro) or starts
-  // painting at once (timed).
-  void startSweep() {
-    sound::note(kReadyHz, kReadyNoteMs);
-    readyUs_ = micros();
-    if (isTimed(plan_.pace)) {
-      tracker_.beginTimed(sweepParams(), timedDurationMs(plan_.pace), readyUs_);
-    } else {
-      tracker_.beginGyro(sweepParams(), bias_, gravityUnit_, readyUs_);
-    }
-    pacer_.reset();
-    maxFlushUs_ = 0;
-    phase_ = Phase::Sweep;
   }
 
   void updateSweep(Host &host, uint32_t now) {
@@ -535,134 +356,87 @@ class LightBrushMode final : public Mode {
       finishPass(host, now);
       return;
     }
-    // Columns are never queued: whatever column the angle is on when a redraw
-    // is due is the one that is drawn.
-    const SlitCommand command = tracker_.command();
-    if (command != onSlit_ && pacer_.due(nowUs)) {
-      const uint32_t startUs = micros();
-      slit_.column(host.display(), strip_, command);
-      const uint32_t flushUs = micros() - startUs;
-      pacer_.shown(startUs, flushUs);
-      tracker_.noteShown(command);
-      onSlit_ = command;
-      maxFlushUs_ = flushUs > maxFlushUs_ ? flushUs : maxFlushUs_;
+    if (!orderSet_ && tracker_.painting()) {
+      // Once per pass: the photo reads left to right whichever way it went.
+      reversed_ = columnsReversed(tracker_.direction(), settings_.mirror);
+      orderSet_ = true;
     }
+    slit_.paint(host.display(), strip_, tracker_, reversed_, nowUs);
   }
 
   void finishPass(Host &host, uint32_t now) {
     slit_.solid(host.display(), kBlack);
-    onSlit_ = SlitCommand();
     const SweepState state = tracker_.state();
     if (state == SweepState::FalseStart) {
-      // A twitch, not a sweep: wait for the real one, without a cue. The arm
-      // timeout still counts from READY, so a bar that keeps being jolted
-      // (carried about, put in a bag) cannot stay armed at full backlight.
-      tracker_.beginGyro(sweepParams(), bias_, gravityUnit_, readyUs_);
-      pacer_.reset();
+      // A twitch: no cue, wait again; the arm timeout still counts from READY.
+      tracker_.restartWaiting();
+      slit_.resetPacing();
+      orderSet_ = false;
       return;
     }
-
-    sound::note(kDoneHz, kDoneNoteMs);
-    sound::rest(kDoneGapMs);
-    sound::note(kDoneHz, kDoneNoteMs);
     if (state == SweepState::TimedOut) {
       Serial.println("[lab-brush] no sweep before the arm timeout");
-      // After a painted pass the status row keeps that pass's numbers.
-      leaveArmed(host, passes_ > 0 ? "" : kNoticeNoSweep, true);
+      if (passes_ == 0) {
+        failArmed(host, kProblemNoSweep);
+      } else {
+        sound::cue(core::Cue::Done);  // the result line keeps the last take
+        leaveArmed(host);
+      }
       return;
     }
-
-    stats_ = tracker_.stats();
-    hasStats_ = true;
+    const SweepStats stats = tracker_.stats();
+    sound::cue(cueFor(recordTake(setup_, state, stats)));
     ++passes_;
-    if (!stats_.timed && stats_.direction != 0) {
-      requiredDirection_ = stats_.direction;  // repeat takes go the same way
+    if (!stats.timed && stats.direction != 0) {
+      requiredDirection_ = stats.direction;  // repeat takes go the same way
     }
-    // The one line per pass (nothing is printed while painting).
-    Serial.printf("[lab-brush] pass %u: %s %lu ms %d deg %d/%d cols dir %+d flush %lu us imu %d Hz\n",
-                  static_cast<unsigned>(passes_), state == SweepState::Completed ? "done" : "stalled",
-                  static_cast<unsigned long>(stats_.durationMs), static_cast<int>(stats_.sweptDeg + 0.5f),
-                  stats_.columnsShown, stats_.columns, stats_.direction, static_cast<unsigned long>(maxFlushUs_),
-                  static_cast<int>(MotionSensor::instance().measuredRateHz() + 0.5f));
-
-    if (stats_.timed && passes_ >= kTimedMaxPasses) {
-      leaveArmed(host, "", true);
+    logTake(setup_, settings_.latencyMs(), slit_.maxFlushUs(), MotionSensor::instance().measuredRateHz());
+    if (stats.timed && passes_ >= kTimedMaxPasses) {
+      leaveArmed(host);
       return;
     }
     phase_ = Phase::Rearm;
     rearmStartMs_ = now;
-    stillness_.reset(kRearmStillMs);
+    motion_.restartStillness(kRearmStillMs);
   }
 
-  // After a pass. Timed pace needs no bias, so it needs no stillness: a short
-  // wait, then a fresh countdown (the warning it needs because it starts by
-  // the clock), the same with or without a gyro. Gyro pace waits until the bar
-  // is held still again, takes a new bias and goes straight back to READY.
+  // Timed: a short wait, then a fresh countdown (the clock needs a warning).
+  // Gyro: once held still again, a new bias and straight back to READY.
   void updateRearm(Host &host, uint32_t now) {
     const uint32_t waited = now - rearmStartMs_;
     if (plan_.pace != Pace::Gyro) {
       if (waited >= kRearmStillMs) {
         startCountdown(now);
       }
-      return;
+    } else if (readyToLatch()) {
+      latchAndGo(host);
+    } else if (waited >= kArmTimeoutMs) {
+      motion_.logStillness("not still for a repeat take");
+      failArmed(host, kProblemNotRested);
     }
-    if (!stillness_.still() || !gravityUsable()) {
-      if (waited >= kArmTimeoutMs) {
-        Serial.printf("[lab-brush] not still for a repeat take: spread %.1f dps, drift %.1f dps\n",
-                      stillness_.spreadDps(), stillness_.driftDps());
-        failArmed(host, kNoticeNotRested);
-      }
-      return;
-    }
-    bias_ = stillness_.mean();
-    gravityUnit_ = core::normalized(gravity_.value());
-    senseTopEnd(host);
-    startSweep();
   }
 
-  // --- State ---------------------------------------------------------------
-
   Settings settings_;
+  SetupView setup_;  // the setup screen's lines: last take, problem, note
   ListMenu menu_;
+  core::TouchTracker touch_;
+  core::TapGuard tapGuard_;
   Phase phase_ = Phase::Setup;
-  bool entered_ = false;
-  bool advancedPage_ = false;
   bool imuOk_ = false;
-  bool gyroOk_ = false;
-  bool soundFailed_ = false;
-  bool axisFlip_ = false;
-  String notice_;
-
+  bool imuAxisFlip_ = false;  // pref lab_xflip, from Motion check
   Strip strip_;
-  PacePlan plan_;
+  PacePlan plan_;  // fixed at arm
+  BrushMotion motion_;
   SweepTracker tracker_;
-  StillnessWindow stillness_;
-  ColumnPacer pacer_;
-  core::GravityFilter gravity_;
-  core::Vec3 bias_;
-  core::Vec3 gravityUnit_;
-  SweepStats stats_;
-  bool hasStats_ = false;
-  uint8_t passes_ = 0;
+  SlitPainter slit_;
+  Countdown countdown_;
+  uint8_t passes_ = 0;  // this arm
   int requiredDirection_ = 0;
   bool sensedTopAtHighX_ = false;  // last known top end, before lb_flip
-
-  uint32_t countdownStartMs_ = 0;
-  uint32_t flashStartMs_ = 0;
+  bool orderSet_ = false;
+  bool reversed_ = false;
   uint32_t rearmStartMs_ = 0;
-  uint32_t lastSampleMs_ = 0;
-  uint32_t lastGyroSampleMs_ = 0;
   uint32_t lastUpdateMs_ = 0;
-  uint32_t maxFlushUs_ = 0;
-  uint32_t readyUs_ = 0;         // micros() at READY: the arm timeout counts from here
-  uint32_t cuesIdleSinceMs_ = 0;
-  bool cuesIdle_ = false;        // the cues were all rendered at cuesIdleSinceMs_
-  uint8_t beepsDone_ = 0;
-  bool flashOn_ = false;
-  bool haveSample_ = false;
-
-  SlitPainter slit_;
-  SlitCommand onSlit_;  // what the slit shows now
 };
 
 }  // namespace

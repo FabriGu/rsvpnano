@@ -111,7 +111,8 @@ namespace `lab::core` or `lab::<pick>`, and has a host test in
 | `scrn_sv` = 7 | uchar | the existing screensaver key, new value "Quotes" |
 | `rs_mat` | uchar | Rainstick: material |
 | `bc_sens`, `bc_day`, `bc_day_ms`, `bc_streak`, `bc_best_ms` | | Bar Crawl: sensitivity, daily run, streak, best time |
-| `lb_text`, `lb_src`, `lb_pace`, `lb_slit`, `lb_sweep`, `lb_color`, `lb_mirror`, `lb_flip`, `lb_grip` | | Light Brush: setup |
+| `lb_text`, `lb_src`, `lb_pace`, `lb_lat` | string, uchar x3 | Light Brush: text, source, pace, latency step |
+| `lb_color`, `lb_slit`, `lb_wide`, `lb_mirror`, `lb_flip` | bool | Light Brush: rainbow, wide slit, wide pitch, mirror, flip top end |
 | `pg_zsign` | char | Pager: which way is face up (Auto-start is `lab_boot` = `pager`) |
 | `ks_on`, `ks_knock`, `ks_snd`, `ks_o_path`, `ks_o_idx`, `ks_d_path`, `ks_d_idx`, `ks_j_idx` | | Keepsakes: switches and the return point |
 

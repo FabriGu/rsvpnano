@@ -1,5 +1,6 @@
 #include "lab/lightbrush/core/TextStrip.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace lab::lightbrush {
@@ -9,7 +10,7 @@ void Strip::clear() {
   columns = 0;
 }
 
-size_t normaliseText(const char *in, char *out, size_t outSize) {
+size_t normalizeText(const char *in, char *out, size_t outSize) {
   if (out == nullptr || outSize == 0) {
     return 0;
   }
@@ -21,8 +22,7 @@ size_t normaliseText(const char *in, char *out, size_t outSize) {
   while (*in != '\0' && static_cast<unsigned char>(*in) <= ' ') {
     ++in;  // leading spaces and control characters
   }
-  const size_t limit = outSize - 1 < static_cast<size_t>(kMaxTextChars) ? outSize - 1
-                                                                        : static_cast<size_t>(kMaxTextChars);
+  const size_t limit = std::min(outSize - 1, static_cast<size_t>(kMaxTextChars));
   size_t length = 0;
   for (; *in != '\0' && length < limit; ++in) {
     char c = *in;
@@ -40,13 +40,13 @@ size_t normaliseText(const char *in, char *out, size_t outSize) {
   return length;
 }
 
-size_t rasteriseText(const char *text, GlyphFn glyphs, uint16_t color, Strip &out) {
+size_t rasterizeText(const char *text, GlyphFn glyphs, uint16_t color, Strip &out) {
   out.clear();
   if (glyphs == nullptr) {
     return 0;
   }
   char clean[kMaxTextChars + 1];
-  const size_t length = normaliseText(text, clean, sizeof(clean));
+  const size_t length = normalizeText(text, clean, sizeof(clean));
   if (length == 0) {
     return 0;
   }
