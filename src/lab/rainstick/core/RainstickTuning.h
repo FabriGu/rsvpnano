@@ -3,6 +3,8 @@
 #include <cstdint>
 
 #include "lab/core/ShakeDetector.h"
+#include "lab/rainstick/core/Impact.h"
+#include "lab/rainstick/core/NoteRun.h"
 
 // Every Rainstick knob a first flash may need to turn, in one place
 // (docs/lab/rainstick.md, "Constants to tune"). Arduino-free. Geometry (grid,
@@ -89,9 +91,17 @@ constexpr uint32_t kTimerDurationsMs[kTimerSettings] = {0, 300000, 600000, 15000
 constexpr uint32_t kFrameIntervalMs = 33;      // at most 30 frames per second
 constexpr uint32_t kKeepAwakeMs = 60000;       // awake this long after touch or a real tilt change
 constexpr float kKeepAwakeTiltDeltaG = 0.05f;  // "real": more than any sensor offset drift
-constexpr uint32_t kDamHoldMs = 300;           // a touch held this long is a dam...
-constexpr int kDamMovePx = 20;                 // ...or one that moved this far
+constexpr uint32_t kDamArmMs = 150;            // a touch held this still this long becomes the dam
+constexpr int kDamStillPx = 12;                // ...within this much movement (a swipe never does)
 constexpr uint32_t kImuStaleMs = 500;          // no new sample for this long: the IMU stopped answering
-constexpr uint32_t kHintRestMs = 2000;         // rest before "TILT TO POUR" (shown once)
+constexpr uint32_t kHintMs = 3000;             // the entry hint, unless sand moves first
+constexpr uint32_t kDoneNoteMs = 60000;        // "TIME UP" stays this long, or until the next run
+constexpr uint8_t kPluckEnergy = 160;          // a tap plucks the peg under the finger
+
+// --- Mode sounds (played through the synth, in the current material) --------
+constexpr NoteRun kDoneRun = {20, 40, 8, 16, 255, 90};    // TIME UP: 8 ascending notes, twice
+constexpr NoteRun kPreviewRun = {40, 80, 4, 4, 200, 70};  // a new material: four notes
+constexpr Impact kMenuTick = {160, 64, ImpactKind::Peg};  // options list: one row moved
+constexpr Impact kTimerTick = {160, 200, ImpactKind::Peg};  // options list: timer changed
 
 }  // namespace lab::rainstick

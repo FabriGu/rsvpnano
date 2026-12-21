@@ -274,7 +274,7 @@ int SandSim::scatter() {
     Grain &grain = grains_[i];
     const uint32_t random = rng_.next();
     const uint32_t direction = random >> 29;  // 0..7
-    const int reach = 1 + static_cast<int>((random & 0xFFFFu) % static_cast<uint32_t>(kScatterCells));
+    const int reach = 1 + static_cast<int>(static_cast<uint16_t>(random) % static_cast<uint32_t>(kScatterCells));  // low 16 bits
 
     // Fly over other grains and land on the farthest free cell within reach.
     // A wall, a peg or the tube end stops the throw; so does the dam, except

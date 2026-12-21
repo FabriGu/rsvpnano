@@ -1,7 +1,8 @@
 #include "RainstickTestSupport.h"
 
 // The sand timer on its own: states, metering, the catch-up cap and the
-// remaining time. (The drain through a real neck is in test_sand.cpp.)
+// remaining time (the drain through a real neck is in test_sand.cpp); and the
+// note runs the mode plays for TIME UP and a material preview.
 
 namespace rainstick_test {
 
@@ -95,6 +96,45 @@ void test_timer_durations() {
   }
 }
 
+void test_note_runs() {
+  // TIME UP: 8 ascending notes 90 ms apart, played twice; the preview: four
+  // notes 70 ms apart. A note comes out exactly when it is due.
+  const struct {
+    NoteRun run;
+    int count;
+    uint32_t gapMs;
+  } cases[] = {{kDoneRun, 16, 90}, {kPreviewRun, 4, 70}};
+  for (const auto &c : cases) {
+    NoteSchedule schedule;
+    schedule.start(c.run, 1000);
+    int played = 0;
+    for (uint32_t t = 1000; t < 1000 + 20 * c.gapMs; ++t) {
+      Impact note;
+      while (schedule.next(t, note)) {
+        TEST_ASSERT_EQUAL_UINT32(1000 + static_cast<uint32_t>(played) * c.gapMs, t);
+        TEST_ASSERT_EQUAL_UINT16(c.run.x0 + c.run.dx * (played % c.run.period), note.xCell);
+        TEST_ASSERT_LESS_THAN_UINT16(kImpactXCells, note.xCell);
+        TEST_ASSERT_EQUAL_UINT8(c.run.energy, note.energy);
+        TEST_ASSERT_TRUE(note.kind == ImpactKind::Peg);
+        ++played;
+      }
+    }
+    TEST_ASSERT_EQUAL_INT(c.count, played);
+    TEST_ASSERT_FALSE(schedule.active());
+  }
+  // Ascending, twice.
+  for (int k = 1; k < 8; ++k) {
+    TEST_ASSERT_TRUE(kDoneRun.x0 + kDoneRun.dx * k > kDoneRun.x0 + kDoneRun.dx * (k - 1));
+  }
+  TEST_ASSERT_EQUAL_UINT8(8, kDoneRun.period);
+  // Nothing before the start, and an idle schedule plays nothing.
+  NoteSchedule idle;
+  Impact note;
+  TEST_ASSERT_FALSE(idle.next(5000, note));
+  idle.start(kPreviewRun, 5000);
+  TEST_ASSERT_FALSE(idle.next(4999, note));
+}
+
 }  // namespace
 
 void runTimerTests() {
@@ -102,6 +142,7 @@ void runTimerTests() {
   RUN_TEST(test_timer_off);
   RUN_TEST(test_timer_states_and_metering);
   RUN_TEST(test_timer_durations);
+  RUN_TEST(test_note_runs);
 }
 
 }  // namespace rainstick_test
