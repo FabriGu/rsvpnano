@@ -1,193 +1,149 @@
 # Bar Crawl
 
 Lab > Bar Crawl. A tilt-driven one-line dungeon: the whole 640 px bar is the
-dungeon and the joystick. Five short corridors, scored by time, with one dated
-run a day seeded from the real-time clock.
+dungeon and the joystick. Five short corridors (seven on Sundays), scored by
+time against the bot's PAR, with one committed attempt a day.
 
 **Status:** compiles for both bar-board revisions and passes its host tests.
 It has **never run on hardware**; do the tuning pass below on first flash.
+Lab contract and first-flash checklist: [../lab-modes.md](../lab-modes.md);
+style: [../lab-style.md](../lab-style.md). Run **Lab > Motion check** first.
 
-Framework contract, shared helpers and the first-flash checklist for the whole
-Lab: [../lab-modes.md](../lab-modes.md). Run **Lab > Motion check** first.
-
-## How it plays
+## Controls
 
 | You do | It does |
 |---|---|
-| Tip the bar | The hero runs downhill. Boulders roll with the same tilt, slower. |
-| Tap | Poke: kills walkers within 34 px for 120 ms. The hero keeps moving. A slow tap (down for up to 600 ms without sliding) counts too. |
-| Flick the bar up-down | Quake, if the meter is full (7 s): stuns every walker for 2 s and kills those within 90 px. Only motion across the bar counts; an end-to-end shake is steering, not a quake. |
-| BOOT tap, during a run | Pause. On the pause screen: tap resumes, BOOT quits to the Lab list. |
-| PWR tap, during a run | Nothing, on purpose: a grip cannot quit a run. |
-| BOOT hold | Standby, as everywhere (the run is dropped). |
+| Tip the bar | The hero runs downhill. Boulders roll with the same tilt at 0.6x. |
+| A contact lands on the glass | Poke (`TouchStart`): kills walkers within 34 px for 120 ms; 250 ms cooldown. Releases and swipes do nothing in a run. |
+| Tilt the right end down to full speed, hold 500 ms | Starts a run from the title or the result (2 px accent meter at y 170). The bar must be level once first, so a run that ends tilted toward the exit cannot start the next. No tap needed: a tap says `NO TAP NEEDED - TILT RIGHT END DOWN`. |
+| Swipe up or down on the title | Options: `Sensitivity: Low/Med/High` (deliberate tap cycles and saves), `Back`. |
+| BOOT tap | Run: pause. Pause: Lab list (a daily stays DNF). Options: title. Elsewhere: Lab list. |
+| PWR tap | Run: nothing, on purpose, so a grip cannot quit. Elsewhere: main menu. |
+| BOOT hold | Standby, as everywhere (a live run is dropped). |
 
-**Keep resting thumbs off the glass.** The panel reports one contact, and a
-tap is only seen once the glass is empty, so a thumb lying on the screen makes
-every tap invisible (poke, start, resume, run again). The mode cannot see the
-second finger, but it can see the first one staying down: after 600 ms the run
-footer reads `LIFT THUMB - TAP TO POKE` and the title, pause and result
-screens read `LIFT YOUR THUMB OFF THE GLASS, THEN TAP`, until it lifts.
-
-Everything on screen is told apart by shape and height, never by colour alone,
-so it reads in the amber night theme:
+Identity is shape and height, never colour alone (it reads in the amber theme):
 
 | Thing | Shape | Rule |
 |---|---|---|
-| Hero | full-height slab with a 2 px notch | starts at x 56 |
-| Boulder | 20 px block floating at mid height | blocks the hero, is pushed at 0.6x, crushes walkers, melts in live lava, vanishes at the exit |
-| Walker | half-height saw teeth on the floor (quarter height when stunned) | idles, charges inside 140 px; touching one is death |
-| Lava | floor bar: 20% embers (off), 60% flickering (warning), 100% with moving gaps (live) | only live lava kills |
-| Collapse | diagonal hatch growing from the left edge | starts after 2.5 s; standing still loses |
-| Exit | full-height blinking dashed gate | x 590 |
-| Ghost | 2 px outline of a hero | best run of this session on today's corridors |
+| Hero | full-height slab, 2 px notch on the side he faces | starts at x 56 |
+| Boulder | 20 px block standing on the floor, 40% tall, clipped corners, ink | he rides its back at 0.6x; crushes walkers, melts in live lava, vanishes at the exit |
+| Walker | half-height saw teeth; 4 px taller while charging | charges inside 140 px; touching one is death |
+| Lava | floor bar: 20% embers (off), 60% flicker (warn), 100% with gaps (live) | only live lava kills |
+| Collapse | hatch from the left edge; the two leftmost columns blink for 500 ms first | starts after 2.5 s; standing still loses |
+| Exit / ghost | blinking dashed gate at x 590 / 2 px hero outline | ghost: session best on today's corridors |
 
-No lives. Death is a 700 ms burst, the corridor restarts, and 3 s are added.
-The score is the total time; the clock stands still during the burst and the
-500 ms wipe between corridors.
+No lives: a death is a 700 ms burst, the corridor restarts and 3 s are added
+(`+3` in accent next to the clock for 1.5 s). The clock stands still during the
+burst and the 500 ms wipe between corridors.
 
-### Daily loop
+## Daily rules
 
-- Clock valid: every run uses the day's corridors (seed = local day number x 16
-  + corridor index). The first **completed** run of the day is the scored one
-  and updates the streak (previous scored day was yesterday: +1, otherwise 1)
-  and the all-time best. Later runs that day are practice on the same corridors
-  against the session ghost.
-- Clock not valid: the title says `DAILY NEEDS CLOCK - LAB > SET CLOCK` and
-  only random practice runs are offered. Nothing is scored.
-- The local day can move back (the Lab's Time zone row is corrected or changed
-  after a flight west; Set clock fixes an RTC that ran ahead). A scored run
-  stored up to 2 days ahead of today (`kMaxDaysAhead`, the most a zone change
-  can do) still counts: no second scored run until that day has passed, and
-  the streak stands. A stored day further ahead is treated as a clock that was
-  wrong: the daily is offered and the streak restarts at 1.
+- **Committed at start.** The day's attempt is saved the moment the run starts
+  (`startDailyRun`). Quitting, standby or a dead battery leave it **DNF**
+  (`bc_day_ms` 0); there is no retry. The streak counts the day you showed up:
+  +1 when the last committed day was yesterday, else 1.
+- **PAR** is the scripted player (`core/BarCrawlBot.h`) on the same corridors at
+  Med, computed once per (seed, twist) and cached; 0 (no par) if it needs more
+  than 180 s. The best is **vs par** (`bc_best_vp`), so it is fair across days.
+- **Weekday twists** (`twistForDay`): SUN 7 corridors, MON plain, TUE collapse x1.4,
+  WED plain, THU saw speed x1.4, FRI plain, SAT lava-on x1.5. The bot finishes every
+  generated corridor of every twist in the host tests.
+- **First run free:** with no completed run and no daily ever committed, the
+  first run is random practice ("FIRST RUN IS PRACTICE" on the title).
+- After the attempt: practice on today's corridors and twist, against the
+  session ghost. No clock: random practice only ("RANDOM PRACTICE").
+- A run that crosses midnight scores the day it started. A stored day up to 2
+  days ahead (a time-zone change) still counts; further ahead is a wrong clock.
+- Result footer right: one mark per corridor, `#` clean, `X` a death
+  (`##X##`), the spoiler-free share line next to the date in the header.
 
 ## Where things are
 
 | File | What |
 |---|---|
-| `src/lab/barcrawl/BarCrawlMode.cpp` | the `lab::Mode`: sensor to inputs, screens, preferences, sound |
-| `src/lab/barcrawl/BarCrawlView.{h,cpp}` | canvas text screens: title, HUD, footer, pause, result |
-| `core/BarCrawlTuning.h` | **every constant**, one place |
-| `core/BarCrawlGame.{h,cpp}` | rules, fixed 10 ms step simulation |
-| `core/CorridorGen.{h,cpp}` | seeded generator, its fairness rules, lava timing |
-| `core/BarCrawlLane.{h,cpp}` | lane drawing, one column at a time (no frame buffer, no heap) |
-| `core/BarCrawlDaily.h`, `core/BarCrawlGhost.h` | daily bookkeeping, seeds, session ghost |
-| `core/BarCrawlInput.h` | input rules: quake axes, slow-tap poke, resting finger, unattended run |
-| `core/BarCrawlBot.h` | scripted player, host tests only |
-| `test/test_lab_barcrawl/test_main.cpp` | host self-check |
+| `BarCrawlMode.{h,cpp}` | control: lifecycle, input, the run, the daily commit, sound |
+| `BarCrawlScreens.cpp` | what each screen shows (title, footer, HUD, pause) |
+| `BarCrawlView.{h,cpp}` | drawing on the Lab grid with `lab::ui`; text inside x 60..580 |
+| `BarCrawlPrefs.{h,cpp}`, `BarCrawlText.h` | preferences; on-screen strings (static_asserted) |
+| `core/BarCrawlTuning.h` | every knob the tuning pass names, then the rules |
+| `core/BarCrawlGame`, `CorridorGen`, `BarCrawlLane` | rules (10 ms steps), seeded generator and twists, lane columns |
+| `core/BarCrawlDaily.h`, `BarCrawlBot.h`, `BarCrawlGhost.h`, `BarCrawlInput.h` | daily and run plan, bot and par, ghost, start gate and idle watch |
 
-Everything under `core/` is Arduino-free: fixed arrays (12 entities), no heap,
-no `String`.
-
-Screen bands during a run: HUD rows 4-22 (canvas text, flushed only when it
-changes), lane rows 40-132 (`flushColumnsDirect` every 33 ms), footer rows
-144-164 (quake meter and hints, at most 4 redraws a second).
+Everything under `core/` is Arduino-free and host-tested. Run screen bands:
+header y 0..26, lane y 30..142 (`flushColumnsDirect` every 33 ms), footer
+y 146..172 (hints only for the first 3 runs).
 
 ## Preferences
 
 | Key | Type | Meaning |
 |---|---|---|
 | `bc_sens` | uchar 0-2 | tilt sensitivity Low / Med (default) / High |
-| `bc_day` | int | local day number of the last scored run |
-| `bc_day_ms` | uint | its time |
-| `bc_streak` | ushort | consecutive scored days ending at `bc_day` |
-| `bc_best_ms` | uint | best scored run ever |
+| `bc_day` | int | local day number of the last committed attempt |
+| `bc_day_ms` | uint | its time; 0 = DNF |
+| `bc_streak` | ushort | consecutive days ending at `bc_day` |
+| `bc_best_vp` | int | best run minus par, ms (INT32_MAX = none) |
+| `bc_runs` | ushort | completed runs of any kind, capped at 0xFFFF |
 
-It also reads `lab_xflip` (set in Motion check). The ghost is RAM only.
+`bc_best_ms` from the first version is **no longer read**: raw times across days
+are not comparable. Also reads `lab_xflip`. The ghost is RAM only.
 
 ## When something is missing
 
 | Situation | What you see |
 |---|---|
-| No motion sensor | `NEEDS MOTION SENSOR`; a tap goes back to the Lab list |
-| Sensor stops answering (no sample for 500 ms) | title: the ruler is replaced by `NO MOTION DATA`; run: it pauses with `MOTION SENSOR STOPPED ANSWERING` |
-| Sensor stops answering on the result screen | a tap goes back to the title, whose ruler reads `NO MOTION DATA` |
-| Loop stalled more than 250 ms (battery notice, slow read) | the run pauses itself: `PAUSED ITSELF AFTER A STALL` |
-| Bar put down mid-run (tilt unchanged within 0.04 g and no touch for 20 s) | the run pauses itself: `PAUSED ITSELF - THE BAR IS NOT MOVING`; 30 s later the mode stops holding the device awake and the normal standby timer applies |
-| Bar moving but nobody playing (no corridor cleared and no touch for 2 min, e.g. in a pocket) | the run pauses itself: `PAUSED ITSELF - NO PROGRESS FOR A WHILE` |
-| A finger rests on the glass (down for more than 600 ms) | `LIFT THUMB - TAP TO POKE` in the run footer, `LIFT YOUR THUMB OFF THE GLASS, THEN TAP` elsewhere |
-| Touch controller drops out with a finger down (no touch event for 1.5 s) | the contact is forgotten, with a `[lab-barcrawl]` line on the serial log |
-| Clock not set / RTC missing | title and result say `DAILY NEEDS CLOCK - LAB > SET CLOCK`; practice only |
-| No speaker | title says `NO SPEAKER`; every cue has a visual twin, the game is complete |
-| A preference will not save | result: `COULD NOT SAVE THIS RESULT`; title: `COULD NOT SAVE SENSITIVITY` |
+| No motion sensor | notice `NO MOTION SENSOR` / `BAR CRAWL STEERS BY TILTING THE BAR` / `BOOT FOR LAB LIST`; tap or BOOT leaves |
+| Sensor stops answering (500 ms) | title: `NO MOTION DATA - SENSOR STOPPED ANSWERING` instead of the ruler, and no start; run: pauses, header `NO MOTION DATA` |
+| Loop stall > 250 ms / bar still 20 s / no clear 2 min | pause header `STALLED` / `BAR PUT DOWN` / `NO PROGRESS` |
+| Clock not set | title `RANDOM PRACTICE`, `LAB > SET CLOCK FOR THE DAILY`, footer `CLOCK NOT SET - PRACTICE ONLY` (rotates every 4 s) |
+| No speaker | footer `NO SPEAKER - WATCH THE FLASHES` (rotates); every cue has a visual twin |
+| A save fails | accent footer note: `STORAGE ERROR - RUN NOT SAVED` (start), `- DAILY NOT SAVED` (result), `- SENSITIVITY NOT SAVED` |
+
+## Gotchas
+
+- Poke is TouchStart on purpose - a stray contact costs only the 250 ms
+  cooldown; release-only pokes were invisible under a resting thumb.
+- There is no shake or flick control: it fought the steering axis, and the
+  bot proves every corridor is solvable by tilt and poke alone.
+- The start gate needs a level bar after every reset; NaN (no sample) is
+  neither level nor full, so a frozen sensor can never start a run.
 
 ## Verify
 
-From the repository root, with the isolated PlatformIO core (never upload or
-monitor from this workflow):
+From the worktree root, with the isolated PlatformIO core (never upload or monitor):
 
 ```
 export PLATFORMIO_CORE_DIR=/Users/fabrizioguccione/Projects/rsvpnano-wt/.platformio-core
 RSVP_FIRMWARE_VERSION=dev pio run -e waveshare_esp32s3_touch_lcd_349_rev1
 RSVP_FIRMWARE_VERSION=dev pio run -e waveshare_esp32s3_touch_lcd_349_rev2
-pio test -e native_test            # or: -f test_lab_barcrawl
+pio test -e native_test -f test_lab_barcrawl
 ```
-
-The host self-check covers: generator rules and determinism for seeds 1-400 x
-corridors 0-4; the scripted player finishing all 2000 corridors (within 45 s,
-at most 3 deaths, at least 95% deathless) while a careless full-tilt player
-dies; the tilt curve and its sign in both landscape orientations; boulder,
-lava, walker, collapse, poke and quake rules; suspect freeze and rewind; that
-steering (level to full tilt and full-lock reversals in 150-600 ms, with hand
-tremor) never raises the shake suspect while a flick across the bar still
-fires; the slow-tap and resting-finger rules; the unattended-run pause; the
-3 s death penalty; frame clamping and auto-pause; daily bookkeeping, including
-a day number that goes back; the ghost; and that no two kinds of thing draw
-the same column in a one-colour palette.
 
 ## The one on-device tuning pass
 
-Do these in order, once, after Motion check passes. Each step names the
-constant in `core/BarCrawlTuning.h`.
+In order, once, after Motion check passes. Each step names constants in
+`core/BarCrawlTuning.h`.
 
-1. **Tilt sign, on the title dot.** Open Bar Crawl and tip the bar: the dot on
-   the ruler must roll to the low end, in both Handedness settings. If it
-   climbs, fix it in **Lab > Motion check** (tap flips `lab_xflip`), not here.
-   If the dot is replaced by `NO MOTION DATA`, the sensor is not delivering
-   samples: see `[lab-imu]` on the serial log.
-2. **Sensitivity.** The outer ruler ticks are full speed for the current
-   setting, the inner ticks the dead zone. Swipe up or down to change
-   LOW / MED / HIGH. If the hero creeps when the bar lies flat, raise
-   `kTiltDeadG` (0.07). If full speed needs an uncomfortable angle on every
-   setting, lower `kTiltFullG` ({0.48, 0.38, 0.28}). If he feels laggy or
-   jittery, change `kTiltTauMs` (70).
-3. **Quake threshold.** Still on the title, flick the bar up-down (across its
-   short side, not end to end): two bars bracket the ruler and a noise burst
-   plays each time a flick is recognised. Tilt briskly left-right as if
-   steering: nothing must fire. Tune `kQuakeShake` (`peakG` 0.6 is the bar
-   between "flick" and "steering"; `maxGapMs` 200 the slowest accepted flick).
-   The detector is fed without the long axis (`feedQuakeDetector`), because
-   steering alone moved that axis past `suspectG` and froze the hero on every
-   dodge; pure steering now stays under 0.2 g in the host test. Then start a
-   run and steer hard: if the hero still stutters on reversals, a real hand is
-   adding more across-the-bar motion than the test assumes: raise `suspectG`
-   (0.3) or shorten `kSuspectFreezeMs` (200). Tap hard a few times while
-   running: if the hero hitches on each tap, the knock is tripping `suspectG`
-   too. If a flick walks him into a walker, lengthen `kRewindMs` (150, at most
-   310 with the 32-entry history).
-4. **Frame time.** The lane should move smoothly while tilting. If the run
-   pauses by itself (`PAUSED ITSELF AFTER A STALL`) with nothing else on
-   screen, the loop is slower than assumed: raise `kFrameMs` (33) first, then
-   `kAutoPauseGapMs` (250). Motion check's `RATE` should stay above 60 Hz
-   during a run; lower means the flush is starving the sensor.
-5. **Picture.** The lane must be upright and unmirrored in both Handedness
-   settings (hero on the left, gate on the right, floor line at the bottom).
-   Mirrored or upside down means `DisplayManager::flushColumnsDirect`
-   (foundation), not this mode.
-6. **Touch and idle.** Rest a thumb on the glass during a run: within a
-   second the footer must read `LIFT THUMB - TAP TO POKE`, and clear when it
-   lifts. If slow taps poke too late or resting thumbs poke on lift, change
-   `kTouchRestMs` (600). Put the bar down mid-run: it must pause after 20 s.
-   If it pauses while you play, or never pauses on the table (speaker
-   vibration, a wobbly surface), tune `kIdleTiltDeltaG` (0.04) and
-   `kIdleStillMs` (20000); `kIdleNoProgressMs` (120000) is the backstop.
-7. **Feel.** Corridor 1 must be clearable by tilt alone (lean on the block).
-   If runs feel unfair, the first knobs are `kCollapseBaseSpeedPxS` (24),
-   `kWalkerBaseSpeedPxS` (40), `kLavaOffBaseMs` (1500) and `kPokeReachPx`
-   (34); the host tests will tell you if a change breaks solvability.
+1. **Tilt sign.** On the title, tip the bar: the ruler dot must roll to the low
+   end in both Handedness settings. If it climbs, fix it in Motion check
+   (`lab_xflip`), not here.
+2. **Sensitivity.** Inner ticks are the dead zone, outer ticks full speed. If the
+   hero creeps flat, raise `kTiltDeadG` (0.07); if full speed needs an awkward
+   angle, lower `kTiltFullG` ({0.48, 0.38, 0.28}); laggy or jittery: `kTiltTauMs`
+   (70). The start hold is `kStartHoldMs` (500) at full speed.
+3. **Picture.** The lane must be upright and unmirrored in both Handedness
+   settings; if not, it is `flushColumnsDirect` (foundation), not this mode.
+4. **Frame time.** If a run pauses itself `STALLED`, raise `kFrameMs` (33), then
+   `kAutoPauseGapMs` (250). Motion check's `RATE` should stay above 60 Hz.
+5. **Touch.** Every contact landing must poke (brackets at reach), even with a
+   thumb resting on the glass; it is the 250 ms `kPokeCooldownMs` that limits it.
+6. **Idle.** Put the bar down mid-run: it must pause after 20 s. Tune
+   `kIdleTiltDeltaG` (0.04), `kIdleStillMs` (20000); `kIdleNoProgressMs` (120000).
+7. **Feel.** Corridor 1 must be clearable by tilt alone. First knobs:
+   `kCollapseBaseSpeedPxS` (24), `kWalkerBaseSpeedPxS` (40), `kLavaOffBaseMs`
+   (1500), `kPokeReachPx` (34); the twist factors. The host tests say if a change
+   breaks solvability (and PAR follows automatically).
 
 ## Not built
 
-Boss, spawners, conveyors, lives and a level editor were cut on purpose. The
-ghost is not persisted. There is no daylight-saving rule: the day number comes
-from `lab_tz_min`.
+Boss, spawners, lives, an editor, the reader "today unplayed" nudge, a stateful
+Lab-list label, history, a web port. No daylight-saving rule (`lab_tz_min`).

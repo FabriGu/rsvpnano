@@ -15,8 +15,6 @@
 #include "lab/barcrawl/core/BarCrawlTuning.h"
 #include "lab/barcrawl/core/CorridorGen.h"
 #include "lab/core/MotionMath.h"
-#include "lab/core/ShakeDetector.h"
-#include "lab/core/TouchGesture.h"
 
 // Host self-check for the Bar Crawl Lab mode (see the pick spec, "HOST
 // SELF-CHECK"). Everything here runs the same code the device runs.
@@ -27,9 +25,23 @@ namespace {
 
 constexpr float kFullTilt = 0.6f;  // beyond kTiltFullG at every sensitivity
 constexpr uint32_t kSeeds = 400;
-constexpr uint8_t kCorridors = 5;
+constexpr uint8_t kCorridors = kCorridorsPerRun;
 constexpr float kStepS = kSimStepMs / 1000.0f;
+constexpr int kLaneH = kLaneRows;
+constexpr Twist kTwists[] = {Twist::None, Twist::FastCollapse, Twist::FastSaws, Twist::LongLava,
+                             Twist::LongRun};
+// The lava cycle of corridor 0: off, then warn from kWarnAt, live from kLiveAt.
+constexpr uint32_t kWarnAt = kLavaOffBaseMs;
+constexpr uint32_t kLiveAt = kLavaOffBaseMs + kLavaWarnMs;
 char gMessage[160];
+
+uint8_t corridorsFor(Twist twist) {
+  return twist == Twist::LongRun ? kLongRunCorridors : kCorridorsPerRun;
+}
+
+int hazardsFor(uint8_t k) {
+  return kBaseHazards + k < kMaxGeneratedHazards ? kBaseHazards + k : kMaxGeneratedHazards;
+}
 
 Corridor emptyCorridor(uint8_t index = 0) {
   Corridor corridor;
@@ -56,13 +68,12 @@ Inputs tilt(float g) {
   return inputs;
 }
 
-// Runs the game for ms with the same inputs; poke and quake are sent once.
+// Runs the game for ms with the same inputs; poke is sent once.
 Events run(Game &game, uint32_t ms, Inputs inputs) {
   Events all;
   for (uint32_t t = 0; t < ms; t += kSimStepMs) {
     all.bits |= game.advance(kSimStepMs, inputs).bits;
     inputs.poke = false;
-    inputs.quake = false;
   }
   return all;
 }
@@ -71,15 +82,6 @@ const Entity *findKind(const Game &game, EntityKind kind, int nth = 0) {
   for (int i = 0; i < game.entityCount(); ++i) {
     if (game.entity(i).kind == kind && nth-- == 0) {
       return &game.entity(i);
-    }
-  }
-  return nullptr;
-}
-
-Entity *findKindForTest(Game &game, EntityKind kind, int nth = 0) {
-  for (int i = 0; i < game.entityCount(); ++i) {
-    if (game.entity(i).kind == kind && nth-- == 0) {
-      return &game.entityForTest(i);
     }
   }
   return nullptr;
@@ -111,29 +113,31 @@ void tearDown() {}
 // ---------------------------------------------------------------------------
 
 void test_generator_rules_hold_for_2000_corridors() {
+  for (Twist twist : kTwists) {
   int kindsSeen[3] = {0, 0, 0};
   for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
-    for (uint8_t k = 0; k < kCorridors; ++k) {
-      const Corridor corridor = generate(seed, k);
-      std::snprintf(gMessage, sizeof(gMessage), "seed %u corridor %u", static_cast<unsigned>(seed),
-                    static_cast<unsigned>(k));
+    for (uint8_t k = 0; k < corridorsFor(twist); ++k) {
+      const Corridor corridor = generate(seed, k, twist);
+      std::snprintf(gMessage, sizeof(gMessage), "seed %u corridor %u twist %s",
+                    static_cast<unsigned>(seed), static_cast<unsigned>(k), twistName(twist));
 
-      TEST_ASSERT_EQUAL_INT_MESSAGE(2 + k, corridor.hazardCount, gMessage);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(hazardsFor(k), corridor.hazardCount, gMessage);
       TEST_ASSERT_TRUE_MESSAGE(corridor.hazardCount <= kMaxEntities, gMessage);
       TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, validate(corridor), gMessage);
 
       // The same rules again, written out independently of validate().
-      const float lavaLimit = 0.6f * 300.0f * corridor.lavaOffMs / 1000.0f - 12.0f;
+      const float lavaLimit = kBoulderSpeedFactor * kHeroMaxSpeedPxS * corridor.lavaOffMs / 1000.0f -
+                              static_cast<float>(kLavaCrossMarginPx);
       int previousRight = -1000;
       for (int i = 0; i < corridor.hazardCount; ++i) {
         const Hazard &hazard = corridor.hazards[i];
         const int left = hazard.left;
         const int right = hazard.left + hazard.w;
         ++kindsSeen[static_cast<int>(hazard.kind)];
-        TEST_ASSERT_TRUE_MESSAGE(left >= 140 && right <= 540, gMessage);    // hazard zone
-        TEST_ASSERT_TRUE_MESSAGE(left >= kStartX + 80, gMessage);           // start clear
-        TEST_ASSERT_TRUE_MESSAGE(right <= kExitX - 40, gMessage);           // exit clear
-        TEST_ASSERT_TRUE_MESSAGE(left - previousRight >= 44, gMessage);     // gap, and in order
+        TEST_ASSERT_TRUE_MESSAGE(left >= kHazardMinX && right <= kHazardMaxX, gMessage);  // zone
+        TEST_ASSERT_TRUE_MESSAGE(left >= kStartX + kStartClearPx, gMessage);  // start clear
+        TEST_ASSERT_TRUE_MESSAGE(right <= kExitX - kExitClearPx, gMessage);   // exit clear
+        TEST_ASSERT_TRUE_MESSAGE(left - previousRight >= kHazardGapPx, gMessage);  // gap, in order
         previousRight = right;
         switch (hazard.kind) {
           case HazardKind::Boulder:
@@ -162,6 +166,7 @@ void test_generator_rules_hold_for_2000_corridors() {
   }
   // The generator really uses all three kinds.
   TEST_ASSERT_TRUE(kindsSeen[0] > 400 && kindsSeen[1] > 400 && kindsSeen[2] > 400);
+  }
 }
 
 void test_generator_same_seed_same_corridor() {
@@ -185,14 +190,14 @@ void test_generator_rules_hold_for_real_seeds() {
     for (uint8_t k = 0; k < kCorridors; ++k) {
       const Corridor corridor = generate(dailySeed(day) + k, k);
       TEST_ASSERT_EQUAL_UINT8(0, validate(corridor));
-      TEST_ASSERT_EQUAL_INT(2 + k, corridor.hazardCount);
+      TEST_ASSERT_EQUAL_INT(hazardsFor(k), corridor.hazardCount);
     }
   }
   for (uint32_t entropy = 1; entropy < 4000000u; entropy += 1777u) {
     for (uint8_t k = 0; k < kCorridors; ++k) {
       const Corridor corridor = generate(practiceSeed(entropy) + k, k);
       TEST_ASSERT_EQUAL_UINT8(0, validate(corridor));
-      TEST_ASSERT_EQUAL_INT(2 + k, corridor.hazardCount);
+      TEST_ASSERT_EQUAL_INT(hazardsFor(k), corridor.hazardCount);
     }
   }
   // validate() does catch a bad corridor.
@@ -211,33 +216,22 @@ void test_generator_rules_hold_for_real_seeds() {
   TEST_ASSERT_EQUAL_UINT8(0, validate(deep));
 }
 
-void test_difficulty_table() {
-  for (uint8_t k = 0; k < 12; ++k) {
-    const Corridor corridor = emptyCorridor(k);
-    const int off = 1500 - 60 * k;
-    TEST_ASSERT_EQUAL_INT(off < 1100 ? 1100 : off, corridor.lavaOffMs);
-    TEST_ASSERT_EQUAL_INT(400, corridor.lavaWarnMs);
-    TEST_ASSERT_EQUAL_INT(900 + 40 * k, corridor.lavaOnMs);
-    const float walker = 40.0f + 8.0f * k;
-    TEST_ASSERT_FLOAT_WITHIN(0.001f, walker > 90.0f ? 90.0f : walker, corridor.walkerSpeedPxS);
-    TEST_ASSERT_FLOAT_WITHIN(0.001f, 24.0f + 3.0f * k, corridor.collapseSpeedPxS);
-  }
-}
-
 void test_lava_cycle_is_off_warn_live() {
-  const Corridor corridor = emptyCorridor(0);  // 1500 / 400 / 900
+  const Corridor corridor = emptyCorridor(0);
+  const uint32_t period = kLiveAt + kLavaOnBaseMs;
+  TEST_ASSERT_EQUAL_UINT32(period, corridor.lavaPeriodMs());
   TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, 0).state == LavaState::Off);
-  TEST_ASSERT_EQUAL_UINT32(1900, lavaPhaseAt(corridor, 0, 0).msUntilLive);
-  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, 1499).state == LavaState::Off);
-  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, 1500).state == LavaState::Warn);
-  TEST_ASSERT_EQUAL_UINT32(400, lavaPhaseAt(corridor, 0, 1500).msUntilLive);
-  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, 1899).state == LavaState::Warn);
-  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, 1900).state == LavaState::Live);
-  TEST_ASSERT_EQUAL_UINT32(0, lavaPhaseAt(corridor, 0, 1900).msUntilLive);
-  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, 2799).state == LavaState::Live);
-  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, 2800).state == LavaState::Off);
+  TEST_ASSERT_EQUAL_UINT32(kLiveAt, lavaPhaseAt(corridor, 0, 0).msUntilLive);
+  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, kWarnAt - 1).state == LavaState::Off);
+  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, kWarnAt).state == LavaState::Warn);
+  TEST_ASSERT_EQUAL_UINT32(kLavaWarnMs, lavaPhaseAt(corridor, 0, kWarnAt).msUntilLive);
+  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, kLiveAt - 1).state == LavaState::Warn);
+  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, kLiveAt).state == LavaState::Live);
+  TEST_ASSERT_EQUAL_UINT32(0, lavaPhaseAt(corridor, 0, kLiveAt).msUntilLive);
+  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, period - 1).state == LavaState::Live);
+  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 0, period).state == LavaState::Off);
   // The start phase shifts the cycle.
-  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, 1900, 0).state == LavaState::Live);
+  TEST_ASSERT_TRUE(lavaPhaseAt(corridor, static_cast<uint16_t>(kLiveAt), 0).state == LavaState::Live);
 }
 
 // ---------------------------------------------------------------------------
@@ -246,21 +240,22 @@ void test_lava_cycle_is_off_warn_live() {
 
 void test_bot_finishes_every_generated_corridor() {
   const Bot bot;
+  for (Twist twist : kTwists) {
   int total = 0;
   int deathless = 0;
   int worstDeaths = 0;
   uint32_t worstMs = 0;
   for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
-    for (uint8_t k = 0; k < kCorridors; ++k) {
+    for (uint8_t k = 0; k < corridorsFor(twist); ++k) {
       Game game;
-      game.startSingle(generate(seed, k), Sensitivity::Med);
+      game.startSingle(generate(seed, k, twist), Sensitivity::Med);
       uint32_t simMs = 0;
       while (game.phase() != Phase::Done && simMs < 45000) {
         game.advance(kSimStepMs, bot.decide(game));
         simMs += kSimStepMs;
       }
-      std::snprintf(gMessage, sizeof(gMessage), "seed %u corridor %u: %u ms, %u deaths",
-                    static_cast<unsigned>(seed), static_cast<unsigned>(k),
+      std::snprintf(gMessage, sizeof(gMessage), "%s seed %u corridor %u: %u ms, %u deaths",
+                    twistName(twist), static_cast<unsigned>(seed), static_cast<unsigned>(k),
                     static_cast<unsigned>(simMs), static_cast<unsigned>(game.deaths()));
       TEST_ASSERT_TRUE_MESSAGE(game.phase() == Phase::Done, gMessage);
       TEST_ASSERT_TRUE_MESSAGE(game.deaths() <= 3, gMessage);
@@ -270,10 +265,12 @@ void test_bot_finishes_every_generated_corridor() {
       worstMs = simMs > worstMs ? simMs : worstMs;
     }
   }
-  std::printf("[barcrawl] bot: %d corridors, %d deathless (%.1f%%), worst %d deaths, slowest %.1f s\n",
-              total, deathless, 100.0 * deathless / total, worstDeaths, worstMs / 1000.0);
-  TEST_ASSERT_EQUAL_INT(2000, total);
+  std::printf("[barcrawl] bot %s: %d corridors, %d deathless (%.1f%%), worst %d deaths, slowest %.1f s\n",
+              twistName(twist), total, deathless, 100.0 * deathless / total, worstDeaths,
+              worstMs / 1000.0);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(kSeeds) * corridorsFor(twist), total);
   TEST_ASSERT_TRUE_MESSAGE(deathless * 100 >= total * 95, "fewer than 95% of corridors deathless");
+  }
 }
 
 void test_corridor_zero_teaches_push_and_crush() {
@@ -327,18 +324,23 @@ void test_bot_finishes_whole_runs_and_runs_repeat() {
   const Bot bot;
   int runs = 0;
   int deathlessRuns = 0;
+  int longRuns = 0;
   uint32_t fastest = 0xFFFFFFFFu;
   uint32_t slowest = 0;
   for (int32_t day = 20800; day < 20800 + 366; ++day) {
     uint32_t firstTotal = 0;
+    const Twist twist = twistForDay(day);
+    const int corridors = corridorsFor(twist);
+    longRuns += twist == Twist::LongRun ? 1 : 0;
     for (int pass = 0; pass < (day < 20810 ? 2 : 1); ++pass) {
       Game game;
-      game.startRun(dailySeed(day), Sensitivity::Med);
-      TEST_ASSERT_EQUAL_INT(kCorridorsPerRun, game.corridorsInRun());
+      game.startRun(dailySeed(day), Sensitivity::Med, twist);
+      TEST_ASSERT_EQUAL_INT(corridors, game.corridorsInRun());
+      TEST_ASSERT_TRUE(game.twist() == twist);
       uint32_t simMs = 0;
       int clears = 0;
       bool done = false;
-      while (!done && simMs < 5 * 45000) {
+      while (!done && simMs < static_cast<uint32_t>(corridors) * 45000u) {
         const Events events = game.advance(kSimStepMs, bot.decide(game));
         clears += events.has(Events::Clear) ? 1 : 0;
         done = events.has(Events::RunDone);
@@ -346,10 +348,10 @@ void test_bot_finishes_whole_runs_and_runs_repeat() {
       }
       TEST_ASSERT_TRUE(done);
       TEST_ASSERT_TRUE(game.phase() == Phase::Done);
-      TEST_ASSERT_EQUAL_INT(kCorridorsPerRun, clears);
-      TEST_ASSERT_EQUAL_INT(kCorridorsPerRun - 1, game.corridorIndex());
-      // Score = play time + 3 s per death; the clock stands still otherwise.
-      TEST_ASSERT_EQUAL_UINT32(game.playMs() + 3000u * game.deaths(), game.totalMs());
+      TEST_ASSERT_EQUAL_INT(corridors, clears);
+      TEST_ASSERT_EQUAL_INT(corridors - 1, game.corridorIndex());
+      // Score = play time + the penalty per death; the clock stands still otherwise.
+      TEST_ASSERT_EQUAL_UINT32(game.playMs() + kDeathPenaltyMs * game.deaths(), game.totalMs());
       // Nothing advances once the run is done.
       const uint32_t total = game.totalMs();
       game.advance(kSimStepMs, tilt(kFullTilt));
@@ -367,6 +369,7 @@ void test_bot_finishes_whole_runs_and_runs_repeat() {
   }
   std::printf("[barcrawl] bot daily runs: %d days, %d deathless, %.1f to %.1f s\n", runs,
               deathlessRuns, fastest / 1000.0, slowest / 1000.0);
+  TEST_ASSERT_TRUE(longRuns >= 52);  // every Sunday is a 7-corridor run
 }
 
 // ---------------------------------------------------------------------------
@@ -375,9 +378,10 @@ void test_bot_finishes_whole_runs_and_runs_repeat() {
 
 void test_tilt_curve() {
   const Sensitivity all[] = {Sensitivity::Low, Sensitivity::Med, Sensitivity::High};
-  const float full[] = {0.48f, 0.38f, 0.28f};
+  const float *full = kTiltFullG;
   for (int s = 0; s < 3; ++s) {
     TEST_ASSERT_FLOAT_WITHIN(0.0001f, full[s], tiltFullG(all[s]));
+    TEST_ASSERT_TRUE(s == 0 || full[s] < full[s - 1]);  // higher = less tilt for full speed
     // Zero inside the dead zone.
     for (float g = -kTiltDeadG; g <= kTiltDeadG; g += 0.005f) {
       TEST_ASSERT_EQUAL_FLOAT(0.0f, heroSpeedPxS(g, all[s]));
@@ -456,7 +460,7 @@ void test_hero_starts_at_start_and_clears_at_exit() {
 // Boulder
 // ---------------------------------------------------------------------------
 
-void test_boulder_blocks_and_is_pushed_at_0_6x() {
+void test_boulder_blocks_and_rides_at_its_own_speed() {
   Corridor corridor = calmCorridor();
   add(corridor, HazardKind::Boulder, 100, kBoulderW);
   Game game;
@@ -475,19 +479,20 @@ void test_boulder_blocks_and_is_pushed_at_0_6x() {
   TEST_ASSERT_TRUE(game.heroPushing());
   TEST_ASSERT_FLOAT_WITHIN(0.01f, boulder->x, game.hero().right());
 
-  // While pushing, both move at 0.6 x 300 = 180 px/s.
+  // While pushing, both move at the boulder's speed: he rides its back.
+  const float pushPxS = kBoulderSpeedFactor * kHeroMaxSpeedPxS;
   const float heroBefore = game.hero().x;
   const float boulderBefore = boulder->x;
   run(game, 500, tilt(kFullTilt));
-  TEST_ASSERT_FLOAT_WITHIN(0.5f, 0.6f * 300.0f * 0.5f, game.hero().x - heroBefore);
-  TEST_ASSERT_FLOAT_WITHIN(0.5f, 0.6f * 300.0f * 0.5f, boulder->x - boulderBefore);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, pushPxS * 0.5f, game.hero().x - heroBefore);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, pushPxS * 0.5f, boulder->x - boulderBefore);
 
-  // Tilted back, the boulder rolls after him at 0.6x and never moves him.
+  // Tilted back, the boulder rolls after him, slower, and never moves him.
   const float heroTurn = game.hero().x;
   const float boulderTurn = boulder->x;
   run(game, 300, tilt(-kFullTilt));
-  TEST_ASSERT_FLOAT_WITHIN(0.5f, -300.0f * 0.3f, game.hero().x - heroTurn);
-  TEST_ASSERT_FLOAT_WITHIN(0.5f, -0.6f * 300.0f * 0.3f, boulder->x - boulderTurn);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, -kHeroMaxSpeedPxS * 0.3f, game.hero().x - heroTurn);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, -pushPxS * 0.3f, boulder->x - boulderTurn);
 
   // Against the left wall the boulder stops at his back instead of crushing him.
   const Events events = run(game, 3000, tilt(-kFullTilt));
@@ -515,13 +520,13 @@ void test_boulder_crushes_a_walker() {
 }
 
 void test_boulder_melts_only_in_live_lava() {
-  // Lava is off for the first 1500 ms: a boulder parked in it survives.
+  // Lava is harmless until kLiveAt: a boulder parked in it survives.
   Corridor corridor = calmCorridor();
   add(corridor, HazardKind::Lava, 200, 56, 0);
   add(corridor, HazardKind::Boulder, 218, kBoulderW);
   Game game;
   game.startSingle(corridor, Sensitivity::Med);
-  Events events = run(game, 1890, tilt(0.0f));
+  Events events = run(game, kLiveAt - kSimStepMs, tilt(0.0f));
   TEST_ASSERT_FALSE(events.has(Events::Melt));
   TEST_ASSERT_TRUE(findKind(game, EntityKind::Boulder)->alive);
   // The moment it goes live the boulder is gone.
@@ -531,7 +536,7 @@ void test_boulder_melts_only_in_live_lava() {
 
   // A boulder beside the lava, not in it, does not melt.
   Corridor beside = calmCorridor();
-  add(beside, HazardKind::Lava, 200, 56, 1900);  // live from the start
+  add(beside, HazardKind::Lava, 200, 56, kLiveAt);  // live from the start
   add(beside, HazardKind::Boulder, 300, kBoulderW);
   game.startSingle(beside, Sensitivity::Med);
   TEST_ASSERT_FALSE(run(game, 500, tilt(0.0f)).has(Events::Melt));
@@ -572,7 +577,7 @@ void test_collapse_kills_a_hero_that_never_moves() {
   // Nothing before the wall starts.
   TEST_ASSERT_FALSE(run(game, kCollapseStartMs, tilt(0.0f)).has(Events::Death));
   TEST_ASSERT_EQUAL_FLOAT(0.0f, game.collapseX());
-  // Hero's left edge is at 51 px; the wall does 24 px/s from 2.5 s: about 4.6 s.
+  // The wall reaches the hero's left edge after (left edge / speed) seconds.
   uint32_t t = kCollapseStartMs;
   Events all;
   while (!all.has(Events::Death) && t < 20000) {
@@ -581,13 +586,16 @@ void test_collapse_kills_a_hero_that_never_moves() {
   }
   TEST_ASSERT_TRUE(all.has(Events::Death));
   TEST_ASSERT_TRUE(game.lastDeathCause() == DeathCause::Collapse);
-  TEST_ASSERT_UINT32_WITHIN(60, 2500 + 51 * 1000 / 24, t);
+  const float heroLeft = static_cast<float>(kStartX) - static_cast<float>(kHeroW) * 0.5f;
+  TEST_ASSERT_UINT32_WITHIN(
+      60, kCollapseStartMs + static_cast<uint32_t>(heroLeft * 1000.0f / kCollapseBaseSpeedPxS), t);
 
-  // Later corridors collapse faster.
+  // Later corridors collapse faster: 1 s after the start, corridor 4's wall.
   Game later;
   later.startSingle(emptyCorridor(4), Sensitivity::Med);
-  run(later, 3500, tilt(0.0f));
-  TEST_ASSERT_FLOAT_WITHIN(0.5f, 1.0f * 36.0f, later.collapseX());
+  run(later, kCollapseStartMs + 1000, tilt(0.0f));
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, kCollapseBaseSpeedPxS + 4.0f * kCollapseSpeedPerCorridorPxS,
+                           later.collapseX());
 
   // A hero who keeps moving is never caught.
   game.startSingle(emptyCorridor(4), Sensitivity::Med);
@@ -602,8 +610,8 @@ void test_lava_kills_only_in_the_on_phase() {
   Game game;
   game.startSingle(corridor, Sensitivity::Med);
   game.heroForTest().x = 120.0f;  // standing in it
-  // Off (1500 ms) and warn (400 ms) are harmless.
-  for (uint32_t t = 0; t < 1890; t += kSimStepMs) {
+  // Off and warn are harmless.
+  for (uint32_t t = 0; t < kLiveAt - kSimStepMs; t += kSimStepMs) {
     TEST_ASSERT_FALSE(game.advance(kSimStepMs, tilt(0.0f)).has(Events::Death));
     const LavaState state = game.lavaPhase(*findKind(game, EntityKind::Lava)).state;
     TEST_ASSERT_TRUE(state != LavaState::Live);
@@ -614,7 +622,7 @@ void test_lava_kills_only_in_the_on_phase() {
 
   // Standing beside live lava is safe; one pixel of overlap is not.
   Corridor live = calmCorridor();
-  add(live, HazardKind::Lava, 100, 56, 1900);
+  add(live, HazardKind::Lava, 100, 56, kLiveAt);
   game.startSingle(live, Sensitivity::Med);
   game.heroForTest().x = 100.0f - kHeroW;
   TEST_ASSERT_FALSE(run(game, 200, tilt(0.0f)).has(Events::Death));
@@ -626,7 +634,7 @@ void test_lava_kills_only_in_the_on_phase() {
   for (uint8_t k = 0; k < 8; ++k) {
     const Corridor c = emptyCorridor(k);
     const float crossPx = static_cast<float>(lavaMaxWidthFor(c.lavaOffMs) + kHeroW);
-    TEST_ASSERT_TRUE(crossPx / (kPushSpeedFactor * kHeroMaxSpeedPxS) * 1000.0f < c.lavaOffMs);
+    TEST_ASSERT_TRUE(crossPx / (kBoulderSpeedFactor * kHeroMaxSpeedPxS) * 1000.0f < c.lavaOffMs);
   }
 }
 
@@ -642,12 +650,12 @@ void test_walker_idles_then_charges_and_kills_on_touch() {
     TEST_ASSERT_FALSE(walker->charging);
     TEST_ASSERT_TRUE(std::fabs(walker->x - 400.0f) <= kWalkerIdleWigglePx + 0.5f);
   }
-  // Inside 140 px it charges at 40 px/s (corridor 0).
+  // Inside aggro range it charges at corridor 0's speed.
   game.heroForTest().x = walker->center() - 100.0f - kHeroW * 0.5f;
   const float before = walker->x;
   TEST_ASSERT_FALSE(run(game, 1000, tilt(0.0f)).has(Events::Death));
   TEST_ASSERT_TRUE(walker->charging);
-  TEST_ASSERT_FLOAT_WITHIN(1.0f, -40.0f, walker->x - before);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, -kWalkerBaseSpeedPxS, walker->x - before);
   // And touching it is death.
   const Events events = run(game, 2000, tilt(0.0f));
   TEST_ASSERT_TRUE(events.has(Events::Death));
@@ -655,7 +663,7 @@ void test_walker_idles_then_charges_and_kills_on_touch() {
 }
 
 // ---------------------------------------------------------------------------
-// Poke and quake
+// Poke
 // ---------------------------------------------------------------------------
 
 void test_poke_reach_and_cooldown() {
@@ -716,7 +724,7 @@ void test_poke_does_not_freeze_the_hero_and_catches_a_charging_walker() {
       poked = true;
       const float before = game.hero().x;
       all.bits |= game.advance(kSimStepMs, inputs).bits;
-      TEST_ASSERT_FLOAT_WITHIN(0.01f, 300.0f * kStepS, game.hero().x - before);  // still running
+      TEST_ASSERT_FLOAT_WITHIN(0.01f, kHeroMaxSpeedPxS * kStepS, game.hero().x - before);  // still running
       continue;
     }
     all.bits |= game.advance(kSimStepMs, inputs).bits;
@@ -724,323 +732,6 @@ void test_poke_does_not_freeze_the_hero_and_catches_a_charging_walker() {
   TEST_ASSERT_TRUE(poked);
   TEST_ASSERT_TRUE(all.has(Events::Kill));
   TEST_ASSERT_FALSE(all.has(Events::Death));
-}
-
-void test_quake_needs_full_charge_stuns_all_and_kills_within_90() {
-  Corridor corridor = calmCorridor();
-  const int heroCenter = kStartX;
-  add(corridor, HazardKind::Walker, heroCenter + 85 - kWalkerW / 2, kWalkerW);   // inside 90 px
-  add(corridor, HazardKind::Walker, heroCenter + 120 - kWalkerW / 2, kWalkerW);  // in aggro, outside 90
-  add(corridor, HazardKind::Walker, heroCenter + 400 - kWalkerW / 2, kWalkerW);  // far away
-  Game game;
-  game.startSingle(corridor, Sensitivity::Med);
-  TEST_ASSERT_TRUE(game.quakeReady());  // a run starts charged
-
-  Inputs quake;
-  quake.quake = true;
-  Events events = game.advance(kSimStepMs, quake);
-  TEST_ASSERT_TRUE(events.has(Events::Quake));
-  TEST_ASSERT_TRUE(events.has(Events::Kill));
-  TEST_ASSERT_FALSE(events.has(Events::QuakeDenied));
-  TEST_ASSERT_TRUE(game.quakeFlashMs() > 0);  // the quake's visual twin
-  const Entity *near = findKind(game, EntityKind::Walker, 0);
-  const Entity *mid = findKind(game, EntityKind::Walker, 1);
-  const Entity *far = findKind(game, EntityKind::Walker, 2);
-  TEST_ASSERT_FALSE(near->alive);
-  TEST_ASSERT_TRUE(mid->alive);
-  TEST_ASSERT_TRUE(far->alive);
-  TEST_ASSERT_TRUE(mid->stunMs > 0 && far->stunMs > 0);
-
-  // Stunned walkers hold still for 2000 ms, then the one in aggro range charges again.
-  const float midX = mid->x;
-  const float farX = far->x;
-  run(game, kQuakeStunMs - 20, tilt(0.0f));
-  TEST_ASSERT_EQUAL_FLOAT(midX, mid->x);
-  TEST_ASSERT_EQUAL_FLOAT(farX, far->x);
-  run(game, 300, tilt(0.0f));
-  TEST_ASSERT_TRUE(mid->x < midX);
-
-  // No charge, no quake: a second shake is refused until 7000 ms have passed.
-  game.startSingle(corridor, Sensitivity::Med);
-  game.advance(kSimStepMs, quake);
-  TEST_ASSERT_FALSE(game.quakeReady());
-  findKindForTest(game, EntityKind::Walker, 1)->alive = false;  // keep the hero alive while waiting
-  events = run(game, 3000, quake);
-  TEST_ASSERT_TRUE(events.has(Events::QuakeDenied));
-  TEST_ASSERT_FALSE(events.has(Events::Quake));
-  run(game, kQuakeRechargeMs - 3000 - 2 * kSimStepMs, tilt(0.0f));
-  TEST_ASSERT_FALSE(game.quakeReady());
-  run(game, 2 * kSimStepMs, tilt(0.0f));
-  TEST_ASSERT_TRUE(game.quakeReady());
-  events = game.advance(kSimStepMs, quake);
-  TEST_ASSERT_TRUE(events.has(Events::Quake));
-}
-
-// ---------------------------------------------------------------------------
-// Shake handling
-// ---------------------------------------------------------------------------
-
-void test_suspect_freeze_and_rewind_restore_the_pre_shake_position() {
-  Game game;
-  game.startSingle(calmCorridor(), Sensitivity::Med);
-  run(game, 300, tilt(kFullTilt));
-  const float preShake = game.hero().x;
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, kStartX - kHeroW * 0.5f + 90.0f, preShake);
-
-  // A shake starts: the tilt reading still says "run", but he is held.
-  Inputs shaking = tilt(kFullTilt);
-  shaking.suspect = true;
-  run(game, kSuspectFreezeMs, shaking);
-  TEST_ASSERT_TRUE(game.heroFrozen());
-  TEST_ASSERT_EQUAL_FLOAT(preShake, game.hero().x);
-
-  // The freeze is capped at 200 ms; after that the shake walks him along.
-  run(game, 100, shaking);
-  TEST_ASSERT_FALSE(game.heroFrozen());
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, preShake + 30.0f, game.hero().x);
-
-  // The shake is confirmed: 150 ms back is inside the freeze, i.e. the
-  // pre-shake position.
-  Inputs confirmed = shaking;
-  confirmed.quake = true;
-  confirmed.tiltG = 0.0f;
-  const Events events = game.advance(kSimStepMs, confirmed);
-  TEST_ASSERT_TRUE(events.has(Events::Rewind));
-  TEST_ASSERT_TRUE(events.has(Events::Quake));
-  TEST_ASSERT_EQUAL_FLOAT(preShake, game.hero().x);
-
-  // Uncharged shakes are rewound as well: the walk was just as unintended.
-  run(game, 500, tilt(0.0f));
-  TEST_ASSERT_FALSE(game.quakeReady());
-  const float before = game.hero().x;
-  run(game, 100, tilt(kFullTilt));
-  Inputs again = tilt(0.0f);
-  again.quake = true;
-  const Events denied = game.advance(kSimStepMs, again);
-  TEST_ASSERT_TRUE(denied.has(Events::QuakeDenied));
-  TEST_ASSERT_TRUE(denied.has(Events::Rewind));
-  TEST_ASSERT_EQUAL_FLOAT(before, game.hero().x);
-}
-
-void test_unconfirmed_suspect_costs_only_the_short_freeze() {
-  Game game;
-  game.startSingle(calmCorridor(), Sensitivity::Med);
-  const float start = game.hero().x;
-  // An 80 ms bump (suspect, never confirmed) in the middle of 400 ms of running.
-  run(game, 100, tilt(kFullTilt));
-  Inputs bump = tilt(kFullTilt);
-  bump.suspect = true;
-  Events events = run(game, 80, bump);
-  events.bits |= run(game, 220, tilt(kFullTilt)).bits;
-  TEST_ASSERT_FALSE(events.has(Events::Rewind));
-  TEST_ASSERT_FALSE(events.has(Events::Quake));
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, start + 300.0f * 0.32f, game.hero().x);  // lost 80 ms, nothing else
-
-  // Boulders roll with the same (untrusted) tilt, so they are held too.
-  Corridor corridor = calmCorridor();
-  add(corridor, HazardKind::Boulder, 300, kBoulderW);
-  game.startSingle(corridor, Sensitivity::Med);
-  run(game, 100, bump);
-  TEST_ASSERT_EQUAL_FLOAT(300.0f, findKind(game, EntityKind::Boulder)->x);
-}
-
-void test_rewind_never_puts_the_hero_somewhere_deadly() {
-  // He walked out of a lava that has gone live since: a shake must not put him back.
-  Corridor corridor = calmCorridor();
-  add(corridor, HazardKind::Lava, 100, 60, 1700);  // warn, live after 200 ms
-  Game game;
-  game.startSingle(corridor, Sensitivity::Med);
-  game.heroForTest().x = 105.0f;
-  // 200 ms at 300 px/s: out the far side just as it goes live. 150 ms ago he
-  // was still in the middle of it.
-  Events events = run(game, 210, tilt(kFullTilt));
-  TEST_ASSERT_FALSE(events.has(Events::Death));
-  TEST_ASSERT_TRUE(game.hero().x >= 160.0f);
-  TEST_ASSERT_TRUE(game.lavaPhase(*findKind(game, EntityKind::Lava)).state == LavaState::Live);
-  const float safe = game.hero().x;
-  Inputs quake;
-  quake.quake = true;
-  events = game.advance(kSimStepMs, quake);
-  TEST_ASSERT_FALSE(events.has(Events::Rewind));
-  TEST_ASSERT_FALSE(events.has(Events::Death));
-  TEST_ASSERT_EQUAL_FLOAT(safe, game.hero().x);
-}
-
-void test_quake_shake_config_rejects_steering_and_accepts_a_flick() {
-  using lab::core::ShakeDetector;
-  constexpr float kPi = 3.14159265f;
-  constexpr uint32_t kSampleMs = 8;
-  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.6f, kQuakeShake.peakG);
-  TEST_ASSERT_EQUAL_INT(3, kQuakeShake.crossings);
-  TEST_ASSERT_EQUAL_INT(40, kQuakeShake.minGapMs);
-  TEST_ASSERT_EQUAL_INT(200, kQuakeShake.maxGapMs);
-  TEST_ASSERT_EQUAL_INT(500, kQuakeShake.windowMs);
-  TEST_ASSERT_EQUAL_INT(800, kQuakeShake.refractoryMs);
-  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.3f, kQuakeShake.suspectG);
-
-  // Steering: full-lock tilt reversals (+/-0.5 g on the long axis, 150 ms
-  // each) every 600 ms. One reversal is at most two alternating crossings.
-  {
-    ShakeDetector detector(kQuakeShake);
-    uint32_t t = 0;
-    for (; t < 1000; t += kSampleMs) {
-      TEST_ASSERT_FALSE(feedQuakeDetector(detector, -0.5f, 0.0f, std::sqrt(1.0f - 0.25f), t));
-    }
-    float from = -0.5f;
-    for (int reversal = 0; reversal < 8; ++reversal) {
-      const float to = -from;
-      for (uint32_t local = 0; local < 600; local += kSampleMs, t += kSampleMs) {
-        const float progress = local >= 150 ? 1.0f : 0.5f - 0.5f * std::cos(kPi * local / 150.0f);
-        const float ax = from + (to - from) * progress;
-        TEST_ASSERT_FALSE_MESSAGE(
-            feedQuakeDetector(detector, ax, 0.0f, std::sqrt(1.0f - ax * ax), t),
-            "a tilt reversal fired the quake");
-      }
-      from = to;
-    }
-  }
-
-  // An up-down flick: 5 Hz, 0.9 g, across the bar (Z), while tilted to run.
-  {
-    ShakeDetector detector(kQuakeShake);
-    uint32_t t = 0;
-    for (; t < 1000; t += kSampleMs) {
-      feedQuakeDetector(detector, 0.3f, 0.0f, 0.95f, t);
-    }
-    bool fired = false;
-    bool suspected = false;
-    const uint32_t start = t;
-    for (; t < start + 600 && !fired; t += kSampleMs) {
-      const float flick = 0.9f * std::sin(2.0f * kPi * 5.0f * (t - start) / 1000.0f);
-      fired = feedQuakeDetector(detector, 0.3f, 0.0f, 0.95f + flick, t);
-      suspected = suspected || detector.suspect(t);
-    }
-    TEST_ASSERT_TRUE_MESSAGE(fired, "an up-down flick did not fire the quake");
-    TEST_ASSERT_TRUE(suspected);  // and the hero was being held while it built up
-    TEST_ASSERT_TRUE(t - start <= 500);
-  }
-}
-
-// Steering must not even look like the start of a shake: suspect() holds the
-// hero for up to kSuspectFreezeMs, and a hero that stalls on every dodge is a
-// dead control. The detector therefore never sees the long axis.
-void test_steering_never_trips_the_shake_suspect() {
-  using lab::core::ShakeDetector;
-  constexpr float kPi = 3.14159265f;
-  constexpr uint32_t kSampleMs = 8;
-  struct Steer {
-    float fromG;
-    float toG;
-    uint32_t rampMs;
-  };
-  const Steer steers[] = {
-      {0.0f, 0.5f, 200},   // darting across a lava the moment it goes low
-      {0.0f, 0.38f, 120},  // level to Med full tilt
-      {-0.5f, 0.5f, 150},  // full-lock reversals, fast to slow
-      {-0.5f, 0.5f, 200},
-      {-0.5f, 0.5f, 300},
-      {-0.5f, 0.5f, 450},
-      {-0.5f, 0.5f, 600},
-  };
-  // Held flat (gravity on Z) and held up to the face (gravity shared with Y),
-  // with 0.1 g of 9 Hz hand tremor on every axis.
-  for (float yShare : {0.0f, 0.7f}) {
-    for (const Steer &steer : steers) {
-      ShakeDetector mode(kQuakeShake);     // fed the way the mode feeds it
-      ShakeDetector allAxes(kQuakeShake);  // fed all three axes, as it used to be
-      int allAxesSuspectMs = 0;
-      for (uint32_t t = 0; t < 2700; t += kSampleMs) {
-        const uint32_t local = t < 1500 ? 0 : t - 1500;
-        const float progress =
-            local >= steer.rampMs ? 1.0f : 0.5f - 0.5f * std::cos(kPi * local / steer.rampMs);
-        const float tremor = 0.1f * std::sin(2.0f * kPi * 9.0f * t / 1000.0f);
-        const float along = steer.fromG + (steer.toG - steer.fromG) * progress;
-        const float across = std::sqrt(1.0f - along * along);
-        const float ax = along + tremor;
-        const float ay = across * yShare + tremor * 0.5f;
-        const float az = across * std::sqrt(1.0f - yShare * yShare) + tremor * 0.5f;
-
-        std::snprintf(gMessage, sizeof(gMessage), "steer %.2f -> %.2f g in %lu ms, t %lu",
-                      steer.fromG, steer.toG, static_cast<unsigned long>(steer.rampMs),
-                      static_cast<unsigned long>(t));
-        TEST_ASSERT_FALSE_MESSAGE(feedQuakeDetector(mode, ax, ay, az, t), gMessage);
-        TEST_ASSERT_FALSE_MESSAGE(mode.suspect(t), gMessage);
-        TEST_ASSERT_TRUE_MESSAGE(mode.lastHighPassG() < kQuakeShake.suspectG * 0.75f, gMessage);
-
-        allAxes.feed(ax, ay, az, t);
-        allAxesSuspectMs += allAxes.suspect(t) ? kSampleMs : 0;
-      }
-      // Why the long axis is left out: with it, every one of these froze the hero.
-      TEST_ASSERT_TRUE_MESSAGE(allAxesSuspectMs >= 100, gMessage);
-    }
-  }
-
-  // The flick still fires when the bar is held up to the face (across = Y).
-  {
-    ShakeDetector detector(kQuakeShake);
-    uint32_t t = 0;
-    for (; t < 1000; t += kSampleMs) {
-      feedQuakeDetector(detector, 0.3f, 0.67f, 0.67f, t);
-    }
-    bool fired = false;
-    const uint32_t start = t;
-    for (; t < start + 600 && !fired; t += kSampleMs) {
-      const float flick = 0.9f * std::sin(2.0f * kPi * 5.0f * (t - start) / 1000.0f);
-      fired = feedQuakeDetector(detector, 0.3f, 0.67f + flick, 0.67f, t);
-    }
-    TEST_ASSERT_TRUE_MESSAGE(fired, "a flick across the bar (Y) did not fire the quake");
-  }
-
-  // An end-to-end shake is not a quake (the footer says "a flick").
-  {
-    ShakeDetector detector(kQuakeShake);
-    for (uint32_t t = 0; t < 2000; t += kSampleMs) {
-      const float shake = t < 1000 ? 0.0f : 0.9f * std::sin(2.0f * kPi * 5.0f * (t - 1000) / 1000.0f);
-      TEST_ASSERT_FALSE_MESSAGE(feedQuakeDetector(detector, shake, 0.0f, 1.0f, t),
-                                "an end-to-end shake fired the quake");
-      TEST_ASSERT_FALSE(detector.suspect(t));
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Touch: slow taps, resting fingers
-// ---------------------------------------------------------------------------
-
-void test_poke_release_and_resting_finger() {
-  using lab::core::TouchGesture;
-  using lab::core::TouchTracker;
-  // Above Input's own tap limit, or the slow-tap rule would add nothing.
-  TEST_ASSERT_TRUE(kTouchRestMs > 300);
-
-  // What Input calls a tap always pokes, even if the tracker missed the start.
-  TEST_ASSERT_TRUE(isPokeRelease(true, TouchGesture{}));
-  // Not a tap for Input (too slow), but the finger stayed put and lifted in time.
-  TouchTracker tracker;
-  tracker.start(300, 80, 1000);
-  tracker.move(304, 84);
-  TEST_ASSERT_TRUE(isPokeRelease(false, tracker.release(304, 84, 1000 + kTouchRestMs)));
-  // One millisecond longer is a finger that rested: lifting it is not a poke.
-  tracker.start(300, 80, 5000);
-  TEST_ASSERT_FALSE(isPokeRelease(false, tracker.release(300, 80, 5000 + kTouchRestMs + 1)));
-  // A quick swipe is not a poke.
-  tracker.start(300, 80, 9000);
-  TEST_ASSERT_FALSE(isPokeRelease(false, tracker.release(380, 80, 9100)));
-  // A release nobody tracked is not a poke.
-  TEST_ASSERT_FALSE(isPokeRelease(false, tracker.release(300, 80, 9200)));
-
-  // The "lift your thumb" state: only while a contact has outlasted a tap.
-  TEST_ASSERT_FALSE(touchRests(tracker, 20000));  // nothing down
-  tracker.start(40, 90, 20000);
-  TEST_ASSERT_FALSE(touchRests(tracker, 20000 + kTouchRestMs));  // could still be a tap
-  TEST_ASSERT_TRUE(touchRests(tracker, 20000 + kTouchRestMs + 1));
-  tracker.move(90, 95);  // a thumb that slides is still in the way
-  TEST_ASSERT_TRUE(touchRests(tracker, 26000));
-  tracker.release(90, 95, 26000);
-  TEST_ASSERT_FALSE(touchRests(tracker, 26001));
-  tracker.start(40, 90, 30000);
-  tracker.cancel();  // the touch controller dropped out
-  TEST_ASSERT_FALSE(touchRests(tracker, 40000));
 }
 
 // ---------------------------------------------------------------------------
@@ -1100,7 +791,7 @@ void test_idle_watch_pauses_a_run_nobody_is_playing() {
     TEST_ASSERT_TRUE(verdict == IdleVerdict::NoProgress);
     TEST_ASSERT_UINT32_WITHIN(2 * kFrame, kIdleNoProgressMs, t);
   }
-  // A touch, a button or a flick restarts both clocks; so does resuming.
+  // A touch or a button restarts both clocks; so does resuming.
   {
     IdleWatch watch;
     watch.reset(0.0f, 0);
@@ -1128,7 +819,7 @@ void test_idle_watch_pauses_a_run_nobody_is_playing() {
 // Death, timing, pause
 // ---------------------------------------------------------------------------
 
-void test_death_adds_exactly_3000_ms_and_restarts_the_corridor() {
+void test_death_adds_the_penalty_and_restarts_the_corridor() {
   Corridor corridor = calmCorridor();
   add(corridor, HazardKind::Walker, 100, kWalkerW);  // 49 px away: it charges at once
   add(corridor, HazardKind::Boulder, 300, kBoulderW);
@@ -1142,13 +833,13 @@ void test_death_adds_exactly_3000_ms_and_restarts_the_corridor() {
     all.bits |= game.advance(kSimStepMs, tilt(0.0f)).bits;
     TEST_ASSERT_TRUE(game.totalMs() < 5000);
   }
-  // The dying step itself is 10 ms of play; the penalty is exactly 3000 ms.
-  TEST_ASSERT_EQUAL_UINT32(beforeDeath + kSimStepMs + 3000, game.totalMs());
-  TEST_ASSERT_EQUAL_UINT32(3000, game.penaltyMs());
+  // The dying step itself is one step of play; the penalty is exactly kDeathPenaltyMs.
+  TEST_ASSERT_EQUAL_UINT32(beforeDeath + kSimStepMs + kDeathPenaltyMs, game.totalMs());
+  TEST_ASSERT_EQUAL_UINT32(kDeathPenaltyMs, game.penaltyMs());
   TEST_ASSERT_EQUAL_INT(1, game.deaths());
   TEST_ASSERT_TRUE(game.phase() == Phase::Dying);
 
-  // The clock stands still for the 700 ms burst, and input is ignored.
+  // The clock stands still for the burst, and input is ignored.
   const uint32_t atDeath = game.totalMs();
   Inputs mash = tilt(kFullTilt);
   mash.poke = true;
@@ -1168,13 +859,13 @@ void test_death_adds_exactly_3000_ms_and_restarts_the_corridor() {
   TEST_ASSERT_EQUAL_FLOAT(300.0f, findKind(game, EntityKind::Boulder)->x);
   TEST_ASSERT_EQUAL_INT(0, game.corridorIndex());
 
-  // No lives: dying again just costs another 3000 ms.
+  // No lives: dying again just costs another penalty.
   all = Events{};
   while (!all.has(Events::Death)) {
     all.bits |= game.advance(kSimStepMs, tilt(0.0f)).bits;
   }
-  TEST_ASSERT_EQUAL_UINT32(6000, game.penaltyMs());
-  TEST_ASSERT_EQUAL_UINT32(game.playMs() + 6000, game.totalMs());
+  TEST_ASSERT_EQUAL_UINT32(2 * kDeathPenaltyMs, game.penaltyMs());
+  TEST_ASSERT_EQUAL_UINT32(game.playMs() + 2 * kDeathPenaltyMs, game.totalMs());
 }
 
 void test_long_frame_is_clamped_and_a_gap_pauses() {
@@ -1199,7 +890,7 @@ void test_long_frame_is_clamped_and_a_gap_pauses() {
   events = game.advance(120, tilt(kFullTilt));
   TEST_ASSERT_FALSE(events.has(Events::AutoPaused));
   TEST_ASSERT_EQUAL_UINT32(kMaxFrameDtMs, game.playMs());
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, start + 300.0f * 0.05f, game.hero().x);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, start + kHeroMaxSpeedPxS * kMaxFrameDtMs / 1000.0f, game.hero().x);
   events = game.advance(kAutoPauseGapMs, tilt(kFullTilt));  // exactly at the limit: still clamped
   TEST_ASSERT_FALSE(game.paused());
   TEST_ASSERT_EQUAL_UINT32(2 * kMaxFrameDtMs, game.playMs());
@@ -1239,84 +930,152 @@ void test_daily_bookkeeping() {
   const int32_t monday = 20800;
   TEST_ASSERT_TRUE(dailyAvailable(state, monday));
   TEST_ASSERT_EQUAL_INT(0, currentStreak(state, monday));
+  TEST_ASSERT_EQUAL_INT32(kNoBest, state.bestVsParMs);
 
-  // First run of a day scores.
-  DailyOutcome outcome = recordDailyRun(state, monday, 41200);
+  // Day 1: 1.2 s over par.
+  startDailyRun(state, monday);
+  DailyOutcome outcome = finishDailyRun(state, monday, 41200, 40000);
   TEST_ASSERT_TRUE(outcome.scored);
   TEST_ASSERT_TRUE(outcome.newBest);
   TEST_ASSERT_EQUAL_INT32(monday, state.day);
   TEST_ASSERT_EQUAL_UINT32(41200, state.dayMs);
   TEST_ASSERT_EQUAL_UINT16(1, state.streak);
-  TEST_ASSERT_EQUAL_UINT32(41200, state.bestMs);
+  TEST_ASSERT_EQUAL_INT32(1200, state.bestVsParMs);
 
-  // A second run the same day changes nothing, however fast.
-  TEST_ASSERT_FALSE(dailyAvailable(state, monday));
-  outcome = recordDailyRun(state, monday, 30000);
-  TEST_ASSERT_FALSE(outcome.scored);
-  TEST_ASSERT_FALSE(outcome.newBest);
-  TEST_ASSERT_EQUAL_UINT32(41200, state.dayMs);
-  TEST_ASSERT_EQUAL_UINT16(1, state.streak);
-  TEST_ASSERT_EQUAL_UINT32(41200, state.bestMs);
-
-  // Yesterday -> streak + 1. A slower run is scored but is not a new best.
-  outcome = recordDailyRun(state, monday + 1, 45000);
+  // Yesterday -> streak + 1. Further over par is scored but is not a new best.
+  startDailyRun(state, monday + 1);
+  outcome = finishDailyRun(state, monday + 1, 45000, 43000);
   TEST_ASSERT_TRUE(outcome.scored);
   TEST_ASSERT_FALSE(outcome.newBest);
   TEST_ASSERT_EQUAL_UINT16(2, state.streak);
   TEST_ASSERT_EQUAL_UINT32(45000, state.dayMs);
-  TEST_ASSERT_EQUAL_UINT32(41200, state.bestMs);
-  outcome = recordDailyRun(state, monday + 2, 38900);
+  TEST_ASSERT_EQUAL_INT32(1200, state.bestVsParMs);
+  // Under par is a new best, whatever the raw time: days are not comparable.
+  startDailyRun(state, monday + 2);
+  outcome = finishDailyRun(state, monday + 2, 52000, 53100);
   TEST_ASSERT_TRUE(outcome.newBest);
   TEST_ASSERT_EQUAL_UINT16(3, state.streak);
-  TEST_ASSERT_EQUAL_UINT32(38900, state.bestMs);
+  TEST_ASSERT_EQUAL_INT32(-1100, state.bestVsParMs);
   TEST_ASSERT_EQUAL_INT(3, currentStreak(state, monday + 2));
   TEST_ASSERT_EQUAL_INT(3, currentStreak(state, monday + 3));  // still alive until that day ends
   TEST_ASSERT_EQUAL_INT(0, currentStreak(state, monday + 4));  // a day was missed
 
   // A gap -> streak restarts at 1; the best is kept.
-  outcome = recordDailyRun(state, monday + 5, 50000);
-  TEST_ASSERT_TRUE(outcome.scored);
+  startDailyRun(state, monday + 5);
   TEST_ASSERT_EQUAL_UINT16(1, state.streak);
-  TEST_ASSERT_EQUAL_UINT32(38900, state.bestMs);
+  TEST_ASSERT_TRUE(finishDailyRun(state, monday + 5, 50000, 49000).scored);
+  TEST_ASSERT_EQUAL_INT32(-1100, state.bestVsParMs);
 
-  // A clock set backwards is a different day, not a continued streak.
-  outcome = recordDailyRun(state, monday, 40000);
+  // No par that day: the time counts, the best is not touched.
+  startDailyRun(state, monday + 6);
+  outcome = finishDailyRun(state, monday + 6, 30000, 0);
   TEST_ASSERT_TRUE(outcome.scored);
+  TEST_ASSERT_FALSE(outcome.newBest);
+  TEST_ASSERT_EQUAL_UINT32(30000, state.dayMs);
+  TEST_ASSERT_EQUAL_INT32(-1100, state.bestVsParMs);
+
+  // A zero-length run still reads as finished, not DNF.
+  startDailyRun(state, monday + 7);
+  TEST_ASSERT_TRUE(finishDailyRun(state, monday + 7, 0, 0).scored);
+  TEST_ASSERT_FALSE(dnfToday(state, monday + 7));
+
+  // A clock set far backwards is a different day, not a continued streak.
+  startDailyRun(state, monday);
+  TEST_ASSERT_EQUAL_INT32(monday, state.day);
   TEST_ASSERT_EQUAL_UINT16(1, state.streak);
 
   // No valid clock, no daily.
   TEST_ASSERT_FALSE(dailyAvailable(state, kNoDay));
-  TEST_ASSERT_FALSE(recordDailyRun(state, kNoDay, 1000).scored);
+  TEST_ASSERT_FALSE(finishDailyRun(state, kNoDay, 1000, 900).scored);
+  TEST_ASSERT_FALSE(dnfToday(state, kNoDay));
+}
+
+void test_daily_commits_at_start_and_scores_dnf() {
+  const int32_t day = 20808;
+  DailyState state;
+  state.day = day - 1;
+  state.dayMs = 40000;
+  state.streak = 4;
+
+  // Starting commits the attempt: no retry, it reads DNF until it finishes,
+  // and the streak moves at once.
+  TEST_ASSERT_TRUE(dailyAvailable(state, day));
+  startDailyRun(state, day);
+  TEST_ASSERT_FALSE(dailyAvailable(state, day));
+  TEST_ASSERT_TRUE(dnfToday(state, day));
+  TEST_ASSERT_EQUAL_UINT16(5, state.streak);
+  TEST_ASSERT_EQUAL_INT(5, currentStreak(state, day));
+  startDailyRun(state, day);  // a second start the same day changes nothing
+  TEST_ASSERT_EQUAL_UINT16(5, state.streak);
+
+  // Finishing sets the time and the best against par.
+  DailyOutcome outcome = finishDailyRun(state, day, 23400, 21300);
+  TEST_ASSERT_TRUE(outcome.scored);
+  TEST_ASSERT_TRUE(outcome.newBest);
+  TEST_ASSERT_EQUAL_UINT32(23400, state.dayMs);
+  TEST_ASSERT_EQUAL_INT32(2100, state.bestVsParMs);
+  TEST_ASSERT_FALSE(dnfToday(state, day));
+
+  // A second finish (a later practice, a replay) changes nothing.
+  outcome = finishDailyRun(state, day, 10000, 21300);
+  TEST_ASSERT_FALSE(outcome.scored);
+  TEST_ASSERT_FALSE(outcome.newBest);
+  TEST_ASSERT_EQUAL_UINT32(23400, state.dayMs);
+  TEST_ASSERT_EQUAL_INT32(2100, state.bestVsParMs);
+  // Nor does a finish for a day other than the committed one.
+  TEST_ASSERT_FALSE(finishDailyRun(state, day + 1, 10000, 21300).scored);
+
+  // The next day is abandoned (quit, or the bar went into a bag): it stays
+  // DNF, a new start does not reopen it, and the streak still counts it.
+  startDailyRun(state, day + 1);
+  TEST_ASSERT_TRUE(dnfToday(state, day + 1));
+  startDailyRun(state, day + 1);
+  TEST_ASSERT_TRUE(dnfToday(state, day + 1));
+  TEST_ASSERT_FALSE(dailyAvailable(state, day + 1));
+  TEST_ASSERT_EQUAL_UINT32(0, state.dayMs);
+  TEST_ASSERT_EQUAL_UINT16(6, state.streak);
+  TEST_ASSERT_EQUAL_INT32(2100, state.bestVsParMs);
+
+  // The day after the DNF continues the streak.
+  TEST_ASSERT_EQUAL_INT(6, currentStreak(state, day + 2));
+  TEST_ASSERT_TRUE(dailyAvailable(state, day + 2));
+  TEST_ASSERT_FALSE(dnfToday(state, day + 2));
+  startDailyRun(state, day + 2);
+  TEST_ASSERT_EQUAL_UINT16(7, state.streak);
+  TEST_ASSERT_TRUE(finishDailyRun(state, day + 2, 30000, 31000).newBest);
+  TEST_ASSERT_EQUAL_INT32(-1000, state.bestVsParMs);
 }
 
 // The local day moves back when the Lab's time zone is corrected (or after a
-// flight west), and when Set clock fixes an RTC that ran ahead. A run stored
-// a day or two "in the future" is still the scored one.
+// flight west), and when Set clock fixes an RTC that ran ahead. An attempt
+// stored a day or two "in the future" is still the committed one.
 void test_daily_survives_the_day_number_going_back() {
   const int32_t day = 20800;
   DailyState state;
-  state.day = day + 1;  // scored in the evening, stored under the UTC day
+  state.day = day + 1;  // played in the evening, stored under the UTC day
   state.dayMs = 41200;
   state.streak = 6;
-  state.bestMs = 39000;
+  state.bestVsParMs = -500;
 
-  // The zone is set: today is `day`. No second scored run, streak intact.
+  // The zone is set: today is `day`. No second attempt, streak intact.
   TEST_ASSERT_FALSE(dailyAvailable(state, day));
   TEST_ASSERT_EQUAL_INT(6, currentStreak(state, day));
-  const DailyOutcome outcome = recordDailyRun(state, day, 30000);
+  startDailyRun(state, day);
+  const DailyOutcome outcome = finishDailyRun(state, day, 30000, 40000);
   TEST_ASSERT_FALSE(outcome.scored);
   TEST_ASSERT_FALSE(outcome.newBest);
   TEST_ASSERT_EQUAL_INT32(day + 1, state.day);
   TEST_ASSERT_EQUAL_UINT16(6, state.streak);
   TEST_ASSERT_EQUAL_UINT32(41200, state.dayMs);
-  TEST_ASSERT_EQUAL_UINT32(39000, state.bestMs);
+  TEST_ASSERT_EQUAL_INT32(-500, state.bestVsParMs);
 
-  // The stored day arrives: still that one run. The day after, the streak goes on.
+  // The stored day arrives: still that one attempt. The day after, the streak goes on.
   TEST_ASSERT_FALSE(dailyAvailable(state, day + 1));
   TEST_ASSERT_EQUAL_INT(6, currentStreak(state, day + 1));
   TEST_ASSERT_TRUE(dailyAvailable(state, day + 2));
   TEST_ASSERT_EQUAL_INT(6, currentStreak(state, day + 2));
-  TEST_ASSERT_TRUE(recordDailyRun(state, day + 2, 40000).scored);
+  startDailyRun(state, day + 2);
+  TEST_ASSERT_TRUE(finishDailyRun(state, day + 2, 40000, 40000).scored);
   TEST_ASSERT_EQUAL_UINT16(7, state.streak);
 
   // The widest zone change (UTC+14 to UTC-12) moves the day back by two.
@@ -1329,7 +1088,8 @@ void test_daily_survives_the_day_number_going_back() {
   state.day = day + kMaxDaysAhead + 1;
   TEST_ASSERT_TRUE(dailyAvailable(state, day));
   TEST_ASSERT_EQUAL_INT(0, currentStreak(state, day));
-  TEST_ASSERT_TRUE(recordDailyRun(state, day, 40000).scored);
+  startDailyRun(state, day);
+  TEST_ASSERT_TRUE(finishDailyRun(state, day, 40000, 40000).scored);
   TEST_ASSERT_EQUAL_INT32(day, state.day);
   TEST_ASSERT_EQUAL_UINT16(1, state.streak);
 
@@ -1337,6 +1097,123 @@ void test_daily_survives_the_day_number_going_back() {
   DailyState fresh;
   TEST_ASSERT_TRUE(dailyAvailable(fresh, 0));
   TEST_ASSERT_EQUAL_INT(0, currentStreak(fresh, 0));
+}
+
+void test_twist_for_day() {
+  // 2026-12-21 is day 20808, a Monday; day 0 (1970-01-01) was a Thursday.
+  struct Expect {
+    int32_t day;
+    Twist twist;
+    const char *weekday;
+  };
+  const Expect week[] = {
+      {20808, Twist::None, "MON"},         {20809, Twist::FastCollapse, "TUE"},
+      {20810, Twist::None, "WED"},         {20811, Twist::FastSaws, "THU"},
+      {20812, Twist::None, "FRI"},         {20813, Twist::LongLava, "SAT"},
+      {20814, Twist::LongRun, "SUN"},
+  };
+  for (const Expect &e : week) {
+    TEST_ASSERT_TRUE(twistForDay(e.day) == e.twist);
+    TEST_ASSERT_TRUE(twistForDay(e.day + 7) == e.twist);
+    TEST_ASSERT_TRUE(twistForDay(e.day - 7 * 300) == e.twist);
+    TEST_ASSERT_EQUAL_STRING(e.weekday, weekdayName(e.day));
+  }
+  TEST_ASSERT_EQUAL_STRING("THU", weekdayName(0));
+  TEST_ASSERT_EQUAL_STRING("PLAIN", twistName(Twist::None));
+  TEST_ASSERT_EQUAL_STRING("FAST COLLAPSE", twistName(Twist::FastCollapse));
+  TEST_ASSERT_EQUAL_STRING("FAST SAWS", twistName(Twist::FastSaws));
+  TEST_ASSERT_EQUAL_STRING("LONG LAVA", twistName(Twist::LongLava));
+  TEST_ASSERT_EQUAL_STRING("7 CORRIDORS", twistName(Twist::LongRun));
+
+  // Each twist multiplies one knob of the plain corridor and nothing else.
+  for (uint8_t k = 0; k < kMaxCorridors; ++k) {
+    Corridor plain;
+    applyDifficulty(plain, k);
+    for (Twist twist : kTwists) {
+      Corridor c;
+      applyDifficulty(c, k, twist);
+      const float collapse = twist == Twist::FastCollapse ? kTwistCollapseFactor : 1.0f;
+      const float saws = twist == Twist::FastSaws ? kTwistSawFactor : 1.0f;
+      const float lavaOn = twist == Twist::LongLava ? kTwistLavaOnFactor : 1.0f;
+      TEST_ASSERT_FLOAT_WITHIN(0.001f, plain.collapseSpeedPxS * collapse, c.collapseSpeedPxS);
+      TEST_ASSERT_FLOAT_WITHIN(0.001f, plain.walkerSpeedPxS * saws, c.walkerSpeedPxS);
+      TEST_ASSERT_UINT32_WITHIN(1, static_cast<uint32_t>(plain.lavaOnMs * lavaOn), c.lavaOnMs);
+      TEST_ASSERT_EQUAL_UINT16(plain.lavaOffMs, c.lavaOffMs);
+      TEST_ASSERT_EQUAL_UINT16(plain.lavaWarnMs, c.lavaWarnMs);
+      TEST_ASSERT_TRUE(c.walkerSpeedPxS <= kWalkerMaxSpeedPxS * saws + 0.001f);
+    }
+  }
+
+  // The run length: 7 corridors on the long day, 5 otherwise.
+  Game game;
+  game.startRun(dailySeed(20814), Sensitivity::Med, twistForDay(20814));
+  TEST_ASSERT_EQUAL_INT(kLongRunCorridors, game.corridorsInRun());
+  game.startRun(dailySeed(20808), Sensitivity::Med, twistForDay(20808));
+  TEST_ASSERT_EQUAL_INT(kCorridorsPerRun, game.corridorsInRun());
+  TEST_ASSERT_TRUE(sameCorridor(generate(dailySeed(20808), 0), game.corridor()));
+}
+
+void test_par_is_deterministic_and_positive_for_a_year() {
+  uint32_t lowest = 0xFFFFFFFFu;
+  uint32_t highest = 0;
+  for (int32_t day = 20808; day <= 21172; ++day) {
+    const Twist twist = twistForDay(day);
+    const uint32_t par = parMs(dailySeed(day), twist);
+    std::snprintf(gMessage, sizeof(gMessage), "day %ld %s", static_cast<long>(day), twistName(twist));
+    TEST_ASSERT_TRUE_MESSAGE(par > 0, gMessage);
+    TEST_ASSERT_TRUE_MESSAGE(par <= kParCapMs, gMessage);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(par, parMs(dailySeed(day), twist), gMessage);
+    lowest = par < lowest ? par : lowest;
+    highest = par > highest ? par : highest;
+  }
+  std::printf("[barcrawl] par over a year: %.1f to %.1f s\n", lowest / 1000.0, highest / 1000.0);
+  TEST_ASSERT_TRUE(parMs(practiceSeed(12345), Twist::None) > 0);
+
+  // The mode's cache runs the bot once per (seed, twist).
+  ParCache cache;
+  bool computed = false;
+  const uint32_t monday = cache.get(dailySeed(20808), Twist::None, &computed);
+  TEST_ASSERT_TRUE(computed);
+  TEST_ASSERT_EQUAL_UINT32(parMs(dailySeed(20808), Twist::None), monday);
+  TEST_ASSERT_EQUAL_UINT32(monday, cache.get(dailySeed(20808), Twist::None, &computed));
+  TEST_ASSERT_FALSE(computed);
+  cache.get(dailySeed(20808), Twist::LongRun, &computed);  // same seed, other twist
+  TEST_ASSERT_TRUE(computed);
+  cache.get(dailySeed(20809), Twist::LongRun, &computed);
+  TEST_ASSERT_TRUE(computed);
+}
+
+void test_run_plan_picks_daily_practice_or_the_free_first_run() {
+  const int32_t day = 20809;  // a Tuesday
+  DailyState fresh;
+  // No clock: random practice, no twist, never scored.
+  RunPlan plan = planRun(fresh, 5, kNoDay, 77);
+  TEST_ASSERT_FALSE(plan.scored);
+  TEST_ASSERT_FALSE(plan.onDailySeed);
+  TEST_ASSERT_EQUAL_UINT32(practiceSeed(77), plan.seed);
+  TEST_ASSERT_TRUE(plan.twist == Twist::None);
+  // The very first run (no run completed, no daily ever committed) is free.
+  plan = planRun(fresh, 0, day, 77);
+  TEST_ASSERT_FALSE(plan.scored);
+  TEST_ASSERT_FALSE(plan.onDailySeed);
+  TEST_ASSERT_EQUAL_UINT32(practiceSeed(77), plan.seed);
+  // After it: the scored daily on today's seed and twist.
+  plan = planRun(fresh, 1, day, 77);
+  TEST_ASSERT_TRUE(plan.scored);
+  TEST_ASSERT_TRUE(plan.onDailySeed);
+  TEST_ASSERT_EQUAL_UINT32(dailySeed(day), plan.seed);
+  TEST_ASSERT_TRUE(plan.twist == Twist::FastCollapse);
+  // A daily already committed (even an abandoned first run, runs still 0):
+  // practice on today's corridors, never a second scored attempt.
+  DailyState used;
+  startDailyRun(used, day);
+  plan = planRun(used, 0, day, 77);
+  TEST_ASSERT_FALSE(plan.scored);
+  TEST_ASSERT_TRUE(plan.onDailySeed);
+  TEST_ASSERT_EQUAL_UINT32(dailySeed(day), plan.seed);
+  TEST_ASSERT_TRUE(plan.twist == Twist::FastCollapse);
+  // Tomorrow is a new attempt.
+  TEST_ASSERT_TRUE(planRun(used, 0, day + 1, 77).scored);
 }
 
 void test_daily_and_practice_seeds() {
@@ -1388,6 +1265,25 @@ void test_ghost_track() {
   TEST_ASSERT_FALSE(ghost.lookup(kGhostMaxSamples * kGhostSampleMs, 4, x));
   TEST_ASSERT_TRUE(ghost.lookup(1000, 4, x));
   TEST_ASSERT_FLOAT_WITHIN(0.6f, 700.0f, x);
+
+  // The session ghost keeps the fastest run per set of corridors.
+  static SessionGhost session;
+  static GhostTrack slow;
+  static GhostTrack fast;
+  slow.clear();
+  fast.clear();
+  slow.record(0, 0, 100.0f);
+  fast.record(0, 0, 200.0f);
+  TEST_ASSERT_NULL(session.raceFor(16));
+  TEST_ASSERT_EQUAL_UINT32(30000, session.offer(16, 30000, slow));
+  TEST_ASSERT_NOT_NULL(session.raceFor(16));
+  TEST_ASSERT_NULL(session.raceFor(32));
+  TEST_ASSERT_EQUAL_UINT32(25000, session.offer(16, 25000, fast));
+  TEST_ASSERT_EQUAL_UINT32(25000, session.offer(16, 28000, slow));  // slower: kept the best
+  TEST_ASSERT_TRUE(session.raceFor(16)->lookup(0, 0, x));
+  TEST_ASSERT_FLOAT_WITHIN(0.6f, 200.0f, x);
+  TEST_ASSERT_EQUAL_UINT32(40000, session.offer(32, 40000, slow));  // new day: replaced
+  TEST_ASSERT_NULL(session.raceFor(16));
 }
 
 // ---------------------------------------------------------------------------
@@ -1411,7 +1307,6 @@ struct Silhouette {
 LanePalette monochrome() {
   LanePalette palette;
   palette.background = 0;
-  palette.flash = 0;
   palette.hero = palette.walker = palette.lava = palette.ember = palette.boulder = palette.gate =
       palette.collapse = palette.ghost = palette.bright = 1;
   return palette;
@@ -1437,8 +1332,8 @@ void test_lane_codes_identity_by_shape_and_height() {
   // off lava | warn lava | live lava | boulder | walker, well apart.
   Corridor corridor = calmCorridor();
   add(corridor, HazardKind::Lava, 100, 40, 0);      // off
-  add(corridor, HazardKind::Lava, 180, 40, 1500);   // warn
-  add(corridor, HazardKind::Lava, 260, 40, 1900);   // live
+  add(corridor, HazardKind::Lava, 180, 40, kWarnAt);  // warn
+  add(corridor, HazardKind::Lava, 260, 40, kLiveAt);  // live
   add(corridor, HazardKind::Boulder, 340, kBoulderW);
   add(corridor, HazardKind::Walker, 500, kWalkerW);
   Game game;
@@ -1463,27 +1358,34 @@ void test_lane_codes_identity_by_shape_and_height() {
 
   // Empty floor: just the floor line.
   TEST_ASSERT_EQUAL_INT(kFloorPx, empty.count);
-  // Hero: full-height slab, with a 2 px notch on the leading side.
+  // Hero: full-height slab, with a notch on the side he faces (the exit, at the start).
   TEST_ASSERT_EQUAL_INT(kLaneH, heroBack.count);
-  TEST_ASSERT_EQUAL_INT(kLaneH - 2, heroFront.count);
+  TEST_ASSERT_EQUAL_INT(kLaneH - kHeroNotchH, heroFront.count);
   TEST_ASSERT_FALSE(heroFront.lit[kHeroNotchRow]);
   // Walker: half height, saw-toothed, standing on the floor.
-  TEST_ASSERT_EQUAL_INT(kLaneH / 2, walkerTall.count);
-  TEST_ASSERT_EQUAL_INT(kLaneH / 2 - 4 * kWalkerToothStepPx, walkerShort.count);
+  TEST_ASSERT_EQUAL_INT(kLaneH * kWalkerHeightPct / 100, walkerTall.count);
+  TEST_ASSERT_EQUAL_INT(kLaneH * kWalkerHeightPct / 100 - 4 * kWalkerToothStepPx, walkerShort.count);
   TEST_ASSERT_TRUE(walkerTall.lit[kLaneH - 1]);
-  // Lava: 20% embers, 60% warn, 100% live.
-  TEST_ASSERT_EQUAL_INT(kLaneH - kLaneH * 20 / 100, lavaOff.top);
-  TEST_ASSERT_TRUE(lavaOff.count < kLaneH * 20 / 100);  // dithered, not solid
-  TEST_ASSERT_EQUAL_INT(kLaneH - kLaneH * 60 / 100, lavaWarn.top);
-  TEST_ASSERT_EQUAL_INT(kLaneH * 60 / 100, lavaWarn.count);
+  // Lava: low embers (off), a taller bar (warn), the full lane with gaps (live).
+  TEST_ASSERT_EQUAL_INT(kLaneH - kLaneH * kLavaOffHeightPct / 100, lavaOff.top);
+  TEST_ASSERT_TRUE(lavaOff.count < kLaneH * kLavaOffHeightPct / 100);  // dithered, not solid
+  TEST_ASSERT_EQUAL_INT(kLaneH - kLaneH * kLavaWarnHeightPct / 100, lavaWarn.top);
+  TEST_ASSERT_EQUAL_INT(kLaneH * kLavaWarnHeightPct / 100, lavaWarn.count);
   TEST_ASSERT_TRUE(lavaLive.top <= 1);
   TEST_ASSERT_TRUE(lavaLive.count >= kLaneH * 80 / 100 && lavaLive.count < kLaneH);
-  // Boulder: a block centred on the middle, clear of floor and ceiling.
-  TEST_ASSERT_EQUAL_INT((kLaneH - kLaneH * kBoulderHeightPct / 100) / 2, boulder.top);
-  TEST_ASSERT_EQUAL_INT(kLaneH * kBoulderHeightPct / 100 + kFloorPx, boulder.count);
+  // Boulder: a block standing on the floor, clear of the ceiling, shorter
+  // than every saw tooth that could share its height.
+  const int boulderH = kLaneH * kBoulderHeightPct / 100;
+  TEST_ASSERT_EQUAL_INT(kLaneH - kFloorPx - boulderH, boulder.top);
+  TEST_ASSERT_EQUAL_INT(boulderH + kFloorPx, boulder.count);
   TEST_ASSERT_FALSE(boulder.lit[0]);
-  TEST_ASSERT_FALSE(boulder.lit[kLaneH - kFloorPx - 1]);
+  TEST_ASSERT_TRUE(boulder.lit[kLaneH - kFloorPx - 1]);
   TEST_ASSERT_TRUE(boulderEdge.count < boulder.count);  // clipped corners
+  TEST_ASSERT_FALSE(boulderEdge.lit[kLaneH - kFloorPx - 1]);  // clipped at the floor too
+  for (int col = 0; col < kWalkerToothCols; ++col) {
+    TEST_ASSERT_TRUE(boulder.count !=
+                     kLaneH * kWalkerHeightPct / 100 - col * kWalkerToothStepPx);
+  }
   // Exit: full-height dashes.
   TEST_ASSERT_TRUE(gate.lit[0]);
   TEST_ASSERT_TRUE(gate.count > kLaneH / 3 && gate.count < kLaneH * 2 / 3);
@@ -1492,8 +1394,9 @@ void test_lane_codes_identity_by_shape_and_height() {
   TEST_ASSERT_EQUAL_INT(2 * kGhostOutlinePx, ghostInside.count);
 
   // With every colour identical, no two kinds draw the same column.
-  const Silhouette *kinds[] = {&empty,    &heroBack, &heroFront, &lavaOff, &lavaWarn,
-                               &lavaLive, &boulder,  &walkerTall, &gate,   &ghostInside};
+  const Silhouette *kinds[] = {&empty,    &heroBack, &heroFront,  &lavaOff,     &lavaWarn,
+                               &lavaLive, &boulder,  &boulderEdge, &walkerTall, &walkerShort,
+                               &gate,     &ghostInside};
   const int kindCount = static_cast<int>(sizeof(kinds) / sizeof(kinds[0]));
   for (int a = 0; a < kindCount; ++a) {
     for (int b = a + 1; b < kindCount; ++b) {
@@ -1510,15 +1413,14 @@ void test_lane_codes_identity_by_shape_and_height() {
 
   // The warn lava flickers, the gate blinks.
   lane.prepare(game, monochrome(), kLavaFlickerMs, false, 0.0f);
-  TEST_ASSERT_EQUAL_INT(kLaneH * 60 / 100 - kLavaFlickerPx, columnOf(lane, 200).count);
+  TEST_ASSERT_EQUAL_INT(kLaneH * kLavaWarnHeightPct / 100 - kLavaFlickerPx, columnOf(lane, 200).count);
   lane.prepare(game, monochrome(), kGateBlinkMs, false, 0.0f);
   TEST_ASSERT_FALSE(columnOf(lane, kExitX + 1) == gate);
   TEST_ASSERT_EQUAL_INT(kFloorPx, columnOf(lane, 425).count);  // no ghost when not racing one
 }
 
 void test_lane_effects_have_visual_twins() {
-  // A walker inside aggro range with speed 0 stands perfectly still; 94 px
-  // away, so the quake below stuns it instead of killing it.
+  // A walker inside aggro range with speed 0 stands perfectly still.
   Corridor corridor = emptyCorridor(0);
   corridor.walkerSpeedPxS = 0.0f;
   add(corridor, HazardKind::Walker, 150 - kWalkerW / 2, kWalkerW);
@@ -1539,19 +1441,6 @@ void test_lane_effects_have_visual_twins() {
   run(game, kPokeMs + kSimStepMs, tilt(0.0f));
   lane.prepare(game, palette, 0, false, 0.0f);
   TEST_ASSERT_EQUAL_INT(kFloorPx, columnOf(lane, center - kPokeReachPx).count);
-
-  // Quake: the whole lane background flashes; the stunned walker is squashed.
-  palette.flash = 1;
-  Inputs quake;
-  quake.quake = true;
-  game.advance(kSimStepMs, quake);
-  lane.prepare(game, palette, 0, false, 0.0f);
-  TEST_ASSERT_EQUAL_INT(kLaneH, columnOf(lane, 200).count);
-  palette.flash = 0;
-  run(game, kQuakeFlashMs + kSimStepMs, tilt(0.0f));
-  lane.prepare(game, palette, 0, false, 0.0f);
-  TEST_ASSERT_EQUAL_INT(kFloorPx, columnOf(lane, 200).count);
-  TEST_ASSERT_EQUAL_INT(kLaneH / 4, columnOf(lane, 145).count);
 
   // Collapse: a hatch from the left edge with a solid leading edge.
   run(game, 3000, tilt(0.0f));
@@ -1594,12 +1483,158 @@ void test_lane_effects_have_visual_twins() {
   TEST_ASSERT_EQUAL_UINT16(7, small[4]);
 }
 
+void test_hero_notch_follows_facing() {
+  Game game;
+  game.startSingle(calmCorridor(), Sensitivity::Med);
+  static Lane lane;
+  const LanePalette palette = monochrome();
+  auto notchAt = [&](int col) {
+    lane.prepare(game, palette, 0, false, 0.0f);
+    return !columnOf(lane, static_cast<int>(std::floor(game.hero().x + 0.5f)) + col)
+                .lit[kHeroNotchRow];
+  };
+  // At the start he faces the exit: the notch is on his right.
+  TEST_ASSERT_EQUAL_INT(1, game.heroFacing());
+  TEST_ASSERT_TRUE(notchAt(kHeroW - 1));
+  TEST_ASSERT_FALSE(notchAt(0));
+  // Walking back toward the start turns him, and so does the notch.
+  run(game, 100, tilt(-kFullTilt));
+  TEST_ASSERT_EQUAL_INT(-1, game.heroFacing());
+  TEST_ASSERT_TRUE(notchAt(0));
+  TEST_ASSERT_FALSE(notchAt(kHeroW - 1));
+  // Standing still keeps the last facing.
+  run(game, 100, tilt(0.0f));
+  TEST_ASSERT_EQUAL_INT(-1, game.heroFacing());
+  run(game, 50, tilt(kFullTilt));
+  TEST_ASSERT_EQUAL_INT(1, game.heroFacing());
+  TEST_ASSERT_TRUE(notchAt(kHeroW - 1));
+  // Every corridor (re)start faces the exit again.
+  run(game, 100, tilt(-kFullTilt));
+  game.startSingle(calmCorridor(), Sensitivity::Med);
+  TEST_ASSERT_EQUAL_INT(1, game.heroFacing());
+}
+
+void test_charging_walker_is_taller() {
+  Corridor corridor = calmCorridor();
+  corridor.walkerSpeedPxS = 0.0f;  // charging, but standing still
+  add(corridor, HazardKind::Walker, 400, kWalkerW);
+  Game game;
+  game.startSingle(corridor, Sensitivity::Med);
+  static Lane lane;
+  game.advance(kSimStepMs, tilt(0.0f));
+  const Entity *walker = findKind(game, EntityKind::Walker);
+  TEST_ASSERT_FALSE(walker->charging);
+  const int x = static_cast<int>(std::floor(walker->x + 0.5f));
+  lane.prepare(game, monochrome(), 0, false, 0.0f);
+  const Silhouette idle = columnOf(lane, x);
+  TEST_ASSERT_EQUAL_INT(kLaneH * kWalkerHeightPct / 100, idle.count);
+
+  game.heroForTest().x = walker->center() - static_cast<float>(kAggroPx) + 20.0f;
+  game.advance(kSimStepMs, tilt(0.0f));
+  TEST_ASSERT_TRUE(walker->charging);
+  lane.prepare(game, monochrome(), 0, false, 0.0f);
+  const Silhouette charging = columnOf(lane, x);
+  TEST_ASSERT_EQUAL_INT(idle.count + kWalkerChargePx, charging.count);
+  TEST_ASSERT_EQUAL_INT(idle.top - kWalkerChargePx, charging.top);
+  TEST_ASSERT_TRUE(charging.lit[kLaneH - 1]);  // still standing on the floor
+}
+
+void test_collapse_tell_blinks_before_it_starts() {
+  Game game;
+  game.startSingle(emptyCorridor(0), Sensitivity::Med);
+  static Lane lane;
+  const LanePalette palette = monochrome();
+  auto edgeLit = [&](int x) {
+    lane.prepare(game, palette, 0, false, 0.0f);
+    return columnOf(lane, x).count == kLaneH;
+  };
+  const uint32_t tellAt = kCollapseStartMs - kCollapseTellMs;
+  run(game, tellAt - kSimStepMs, tilt(0.0f));
+  TEST_ASSERT_FALSE(edgeLit(0));  // nothing before the tell
+  run(game, kSimStepMs, tilt(0.0f));
+  TEST_ASSERT_EQUAL_UINT32(tellAt, game.corridorMs());
+  TEST_ASSERT_TRUE(edgeLit(0));
+  TEST_ASSERT_TRUE(edgeLit(kCollapseTellCols - 1));
+  TEST_ASSERT_FALSE(edgeLit(kCollapseTellCols));  // only the leftmost columns
+  run(game, kCollapseTellBlinkMs - kSimStepMs, tilt(0.0f));
+  TEST_ASSERT_TRUE(edgeLit(0));
+  run(game, kSimStepMs, tilt(0.0f));
+  TEST_ASSERT_FALSE(edgeLit(0));  // blinking
+  run(game, kCollapseTellBlinkMs, tilt(0.0f));
+  TEST_ASSERT_TRUE(edgeLit(0));
+  // At the start itself the tell is over and the wall has not moved yet.
+  run(game, kCollapseStartMs - game.corridorMs(), tilt(0.0f));
+  TEST_ASSERT_EQUAL_UINT32(kCollapseStartMs, game.corridorMs());
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, game.collapseX());
+  TEST_ASSERT_FALSE(edgeLit(0));
+  // Then the hatch takes over.
+  run(game, 500, tilt(0.0f));
+  TEST_ASSERT_TRUE(game.collapseX() > 0.0f);
+}
+
+void test_start_gate() {
+  const float full = tiltFullG(Sensitivity::Med);
+  StartGate gate;
+  gate.reset();
+  // Disarmed until the bar has been level: a run that ended tilted toward the
+  // exit cannot start the next one.
+  for (uint32_t t = 0; t < 2000; t += 10) {
+    TEST_ASSERT_FALSE(gate.update(full + 0.1f, Sensitivity::Med, t));
+    TEST_ASSERT_EQUAL_UINT16(0, gate.progressPermille());
+  }
+  TEST_ASSERT_FALSE(gate.armed());
+  TEST_ASSERT_FALSE(gate.update(0.0f, Sensitivity::Med, 2000));
+  TEST_ASSERT_TRUE(gate.armed());
+  // Right end down at full speed, held: fires at kStartHoldMs, not before.
+  const uint32_t t0 = 2010;
+  TEST_ASSERT_FALSE(gate.update(full, Sensitivity::Med, t0));
+  TEST_ASSERT_FALSE(gate.update(full, Sensitivity::Med, t0 + 250));
+  TEST_ASSERT_EQUAL_UINT16(500, gate.progressPermille());
+  TEST_ASSERT_FALSE(gate.update(full, Sensitivity::Med, t0 + kStartHoldMs - 10));
+  TEST_ASSERT_TRUE(gate.update(full, Sensitivity::Med, t0 + kStartHoldMs));
+  // Once: it disarms until level again.
+  TEST_ASSERT_FALSE(gate.armed());
+  TEST_ASSERT_EQUAL_UINT16(0, gate.progressPermille());
+  for (uint32_t t = t0 + kStartHoldMs; t < t0 + 3000; t += 10) {
+    TEST_ASSERT_FALSE(gate.update(full, Sensitivity::Med, t));
+  }
+
+  // Dropping below full speed resets the hold.
+  gate.reset();
+  gate.update(0.0f, Sensitivity::Med, 10000);
+  gate.update(full, Sensitivity::Med, 10010);
+  TEST_ASSERT_FALSE(gate.update(full, Sensitivity::Med, 10400));
+  TEST_ASSERT_FALSE(gate.update(full - 0.01f, Sensitivity::Med, 10410));
+  TEST_ASSERT_EQUAL_UINT16(0, gate.progressPermille());
+  TEST_ASSERT_FALSE(gate.update(full, Sensitivity::Med, 10420));
+  TEST_ASSERT_FALSE(gate.update(full, Sensitivity::Med, 10420 + kStartHoldMs - 10));
+  TEST_ASSERT_TRUE(gate.update(full, Sensitivity::Med, 10420 + kStartHoldMs));
+  // The left end down never starts a run; the threshold follows sensitivity.
+  gate.reset();
+  gate.update(0.0f, Sensitivity::Low, 20000);
+  for (uint32_t t = 20010; t < 22000; t += 10) {
+    TEST_ASSERT_FALSE(gate.update(-1.0f, Sensitivity::Low, t));
+    TEST_ASSERT_FALSE(gate.update(tiltFullG(Sensitivity::High), Sensitivity::Low, t));
+  }
+
+  // NaN (no sample) is neither level nor full.
+  gate.reset();
+  TEST_ASSERT_FALSE(gate.update(NAN, Sensitivity::Med, 30000));
+  TEST_ASSERT_FALSE(gate.armed());
+  gate.update(0.0f, Sensitivity::Med, 30010);
+  gate.update(full, Sensitivity::Med, 30020);
+  TEST_ASSERT_FALSE(gate.update(NAN, Sensitivity::Med, 30400));
+  TEST_ASSERT_EQUAL_UINT16(0, gate.progressPermille());
+  TEST_ASSERT_FALSE(gate.update(full, Sensitivity::Med, 30410));
+  TEST_ASSERT_FALSE(gate.update(full, Sensitivity::Med, 30520));  // the old hold did not count
+  TEST_ASSERT_TRUE(gate.update(full, Sensitivity::Med, 30410 + kStartHoldMs));
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_generator_rules_hold_for_2000_corridors);
   RUN_TEST(test_generator_same_seed_same_corridor);
   RUN_TEST(test_generator_rules_hold_for_real_seeds);
-  RUN_TEST(test_difficulty_table);
   RUN_TEST(test_lava_cycle_is_off_warn_live);
   RUN_TEST(test_bot_finishes_every_generated_corridor);
   RUN_TEST(test_corridor_zero_teaches_push_and_crush);
@@ -1608,7 +1643,7 @@ int main(int, char **) {
   RUN_TEST(test_tilt_curve);
   RUN_TEST(test_tilt_sign_in_both_landscape_orientations);
   RUN_TEST(test_hero_starts_at_start_and_clears_at_exit);
-  RUN_TEST(test_boulder_blocks_and_is_pushed_at_0_6x);
+  RUN_TEST(test_boulder_blocks_and_rides_at_its_own_speed);
   RUN_TEST(test_boulder_crushes_a_walker);
   RUN_TEST(test_boulder_melts_only_in_live_lava);
   RUN_TEST(test_boulder_vanishes_at_the_exit);
@@ -1617,21 +1652,22 @@ int main(int, char **) {
   RUN_TEST(test_walker_idles_then_charges_and_kills_on_touch);
   RUN_TEST(test_poke_reach_and_cooldown);
   RUN_TEST(test_poke_does_not_freeze_the_hero_and_catches_a_charging_walker);
-  RUN_TEST(test_quake_needs_full_charge_stuns_all_and_kills_within_90);
-  RUN_TEST(test_suspect_freeze_and_rewind_restore_the_pre_shake_position);
-  RUN_TEST(test_unconfirmed_suspect_costs_only_the_short_freeze);
-  RUN_TEST(test_rewind_never_puts_the_hero_somewhere_deadly);
-  RUN_TEST(test_quake_shake_config_rejects_steering_and_accepts_a_flick);
-  RUN_TEST(test_steering_never_trips_the_shake_suspect);
-  RUN_TEST(test_poke_release_and_resting_finger);
   RUN_TEST(test_idle_watch_pauses_a_run_nobody_is_playing);
-  RUN_TEST(test_death_adds_exactly_3000_ms_and_restarts_the_corridor);
+  RUN_TEST(test_start_gate);
+  RUN_TEST(test_death_adds_the_penalty_and_restarts_the_corridor);
   RUN_TEST(test_long_frame_is_clamped_and_a_gap_pauses);
   RUN_TEST(test_daily_bookkeeping);
+  RUN_TEST(test_daily_commits_at_start_and_scores_dnf);
   RUN_TEST(test_daily_survives_the_day_number_going_back);
+  RUN_TEST(test_twist_for_day);
+  RUN_TEST(test_par_is_deterministic_and_positive_for_a_year);
+  RUN_TEST(test_run_plan_picks_daily_practice_or_the_free_first_run);
   RUN_TEST(test_daily_and_practice_seeds);
   RUN_TEST(test_ghost_track);
   RUN_TEST(test_lane_codes_identity_by_shape_and_height);
   RUN_TEST(test_lane_effects_have_visual_twins);
+  RUN_TEST(test_hero_notch_follows_facing);
+  RUN_TEST(test_charging_walker_is_taller);
+  RUN_TEST(test_collapse_tell_blinks_before_it_starts);
   return UNITY_END();
 }

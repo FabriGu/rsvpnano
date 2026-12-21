@@ -3,40 +3,61 @@
 #include <cmath>
 #include <cstdint>
 
+#include "lab/barcrawl/core/BarCrawlGame.h"
 #include "lab/barcrawl/core/BarCrawlTuning.h"
-#include "lab/core/ShakeDetector.h"
-#include "lab/core/TouchGesture.h"
 
-// What Bar Crawl makes of raw input, as rules the host can test: which axes
-// the quake detector sees, what counts as a poke, when a finger is resting on
-// the glass, and when nobody is playing. Arduino-free.
+// What Bar Crawl makes of raw input, as rules the host can test: when a tilt
+// starts a run, and when nobody is playing. Arduino-free.
 namespace lab::barcrawl {
 
-// The quake is a flick ACROSS the bar, so the detector never sees the long
-// axis (accelerometer X). That axis is the steering axis: a brisk tilt moves
-// it by up to 1 g in a fraction of a second, which is far above suspectG and
-// used to hold the hero for kSuspectFreezeMs on every dodge. The other two
-// axes change by at most 0.13 g when the bar is tipped to full speed.
-inline bool feedQuakeDetector(core::ShakeDetector &detector, float ax, float ay, float az,
-                              uint32_t tMs) {
-  (void)ax;
-  return detector.feed(0.0f, ay, az, tMs);
-}
+// "Tilt the right end down and hold": the start control, so the glass is never
+// needed to begin a run. After reset() it is disarmed until the bar has been
+// level (|tilt| < kTiltDeadG), so a run that ends tilted toward the exit cannot
+// start the next one. Armed, a tilt at or past full speed toward +x held for
+// kStartHoldMs fires once and disarms again. NaN (no sample) is neither level
+// nor full: it resets the hold.
+class StartGate {
+ public:
+  void reset() {
+    armed_ = false;
+    holding_ = false;
+    progressPermille_ = 0;
+  }
 
-// A release pokes when Input called it a tap, or when the finger stayed put
-// and lifted within kTouchRestMs: a slow tap under pressure still counts.
-// `released` is the tracker's view of the same touch (empty when the touch
-// began before the tracker saw it).
-inline bool isPokeRelease(bool tapped, const core::TouchGesture &released) {
-  return tapped || (released.isTap && released.durationMs <= kTouchRestMs);
-}
+  // True once, when the hold completes.
+  bool update(float tiltG, Sensitivity sensitivity, uint32_t nowMs) {
+    if (!armed_) {
+      armed_ = std::fabs(tiltG) < kTiltDeadG;  // false for NaN
+      return false;
+    }
+    if (!(tiltG >= tiltFullG(sensitivity))) {  // also NaN
+      holding_ = false;
+      progressPermille_ = 0;
+      return false;
+    }
+    if (!holding_) {
+      holding_ = true;
+      holdStartMs_ = nowMs;
+    }
+    const uint32_t heldMs = nowMs - holdStartMs_;
+    if (heldMs >= kStartHoldMs) {
+      reset();
+      return true;
+    }
+    progressPermille_ = static_cast<uint16_t>(heldMs * 1000u / kStartHoldMs);
+    return false;
+  }
 
-// True while a contact has been down too long to be a tap. The panel reports
-// one contact and a tap is only seen once the glass is empty, so while this
-// is true every tap (poke, start, resume) is invisible: the screens say so.
-inline bool touchRests(const core::TouchTracker &tracker, uint32_t nowMs) {
-  return tracker.active() && tracker.heldMs(nowMs) > kTouchRestMs;
-}
+  // 0..999 while holding, 0 otherwise: what the hold meter shows.
+  uint16_t progressPermille() const { return progressPermille_; }
+  bool armed() const { return armed_; }
+
+ private:
+  bool armed_ = false;
+  bool holding_ = false;
+  uint32_t holdStartMs_ = 0;
+  uint16_t progressPermille_ = 0;
+};
 
 enum class IdleVerdict : uint8_t {
   Playing,
@@ -55,7 +76,7 @@ class IdleWatch {
     lastProgressMs_ = nowMs;
   }
 
-  // A touch landed or lifted, a button was pressed, a flick was recognised.
+  // A touch landed or lifted, or a button was pressed.
   void noteInput(uint32_t nowMs) {
     lastMoveMs_ = nowMs;
     lastProgressMs_ = nowMs;

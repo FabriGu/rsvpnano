@@ -55,64 +55,85 @@ int layout(Corridor &corridor, const int *extraGap) {
   return cursor - kHazardGapPx;
 }
 
-void teachingCorridor(Corridor &corridor) {
-  corridor.hazardCount = 2;
-  corridor.hazards[0] = Hazard{HazardKind::Boulder, 0, kBoulderW, 0};
-  corridor.hazards[1] = Hazard{HazardKind::Walker, 0, kWalkerW, 0};
-}
+static_assert(kMaxBouldersPerCorridor + kMaxWalkersPerCorridor + kMaxLavaPerCorridor >=
+                  kMaxGeneratedHazards,
+              "the kind picker below always finds a kind with room");
 
 }  // namespace
 
+Twist twistForDay(int32_t day) {
+  static constexpr Twist kByWeekday[7] = {Twist::LongRun,  Twist::None,     Twist::FastCollapse,
+                                          Twist::None,     Twist::FastSaws, Twist::None,
+                                          Twist::LongLava};
+  return kByWeekday[weekdayOf(day)];
+}
+
+const char *twistName(Twist twist) {
+  switch (twist) {
+    case Twist::None: return "PLAIN";
+    case Twist::FastCollapse: return "FAST COLLAPSE";
+    case Twist::FastSaws: return "FAST SAWS";
+    case Twist::LongLava: return "LONG LAVA";
+    case Twist::LongRun: return "7 CORRIDORS";
+  }
+  return "PLAIN";
+}
+
+const char *weekdayName(int32_t day) {
+  static constexpr const char *kNames[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+  return kNames[weekdayOf(day)];
+}
+
 int lavaMaxWidthFor(uint16_t offMs) {
   const float crossPx =
-      kPushSpeedFactor * kHeroMaxSpeedPxS * static_cast<float>(offMs) / 1000.0f;
+      kBoulderSpeedFactor * kHeroMaxSpeedPxS * static_cast<float>(offMs) / 1000.0f;
   return static_cast<int>(crossPx) - kLavaCrossMarginPx;
 }
 
-void applyDifficulty(Corridor &corridor, uint8_t corridorIndex) {
+void applyDifficulty(Corridor &corridor, uint8_t corridorIndex, Twist twist) {
   const int k = corridorIndex;
   corridor.index = corridorIndex;
   corridor.lavaOffMs = static_cast<uint16_t>(
       std::max<int>(kLavaOffMinMs, static_cast<int>(kLavaOffBaseMs) - kLavaOffStepMs * k));
   corridor.lavaWarnMs = kLavaWarnMs;
-  corridor.lavaOnMs =
-      static_cast<uint16_t>(std::min<int>(60000, static_cast<int>(kLavaOnBaseMs) + kLavaOnStepMs * k));
-  corridor.walkerSpeedPxS = std::min(
-      kWalkerMaxSpeedPxS, kWalkerBaseSpeedPxS + kWalkerSpeedPerCorridorPxS * static_cast<float>(k));
+  corridor.lavaOnMs = static_cast<uint16_t>(kLavaOnBaseMs + kLavaOnStepMs * k);
+  const float sawFactor = twist == Twist::FastSaws ? kTwistSawFactor : 1.0f;
+  corridor.walkerSpeedPxS =
+      std::min(kWalkerMaxSpeedPxS,
+               kWalkerBaseSpeedPxS + kWalkerSpeedPerCorridorPxS * static_cast<float>(k)) *
+      sawFactor;
   corridor.collapseSpeedPxS =
       kCollapseBaseSpeedPxS + kCollapseSpeedPerCorridorPxS * static_cast<float>(k);
+  if (twist == Twist::FastCollapse) {
+    corridor.collapseSpeedPxS *= kTwistCollapseFactor;
+  } else if (twist == Twist::LongLava) {
+    corridor.lavaOnMs = static_cast<uint16_t>(static_cast<float>(corridor.lavaOnMs) * kTwistLavaOnFactor);
+  }
 }
 
 LavaPhase lavaPhaseAt(const Corridor &corridor, uint16_t phaseMs, uint32_t corridorMs) {
   LavaPhase phase;
   const uint32_t period = corridor.lavaPeriodMs();
-  if (period == 0) {
-    phase.msUntilLive = 0xFFFFFFFFu;  // no cycle: never live
-    return phase;
-  }
   const uint32_t t = (corridorMs + phaseMs) % period;
   const uint32_t warnStart = corridor.lavaOffMs;
   const uint32_t liveStart = warnStart + corridor.lavaWarnMs;
   if (t < warnStart) {
     phase.state = LavaState::Off;
-    phase.msLeft = warnStart - t;
     phase.msUntilLive = liveStart - t;
   } else if (t < liveStart) {
     phase.state = LavaState::Warn;
-    phase.msLeft = liveStart - t;
     phase.msUntilLive = liveStart - t;
   } else {
     phase.state = LavaState::Live;
-    phase.msLeft = period - t;
     phase.msUntilLive = 0;
   }
   return phase;
 }
 
-Corridor generate(uint32_t seed, uint8_t corridorIndex) {
+Corridor generate(uint32_t seed, uint8_t corridorIndex, Twist twist) {
   Corridor corridor;
   corridor.seed = seed;
-  applyDifficulty(corridor, corridorIndex);
+  applyDifficulty(corridor, corridorIndex, twist);
 
   core::Rng rng(mixSeed(seed, corridorIndex));
   for (int i = 0; i < 4; ++i) {
@@ -135,9 +156,9 @@ Corridor generate(uint32_t seed, uint8_t corridorIndex) {
     kinds[1] = HazardKind::Walker;
     kinds[2] = HazardKind::Lava;
     for (int i = 3; i < count; ++i) {
-      kinds[i] = HazardKind::Boulder;  // only if every cap is somehow full
-      uint32_t pick = rng.below(3);
-      for (int attempt = 0; attempt < 3; ++attempt, pick = (pick + 1) % 3) {
+      // The caps add up to at least kMaxGeneratedHazards (static_assert above),
+      // so one of the three always has room.
+      for (uint32_t pick = rng.below(3);; pick = (pick + 1) % 3) {
         if (pick == 0 && boulders < kMaxBouldersPerCorridor) {
           kinds[i] = HazardKind::Boulder;
           ++boulders;
@@ -178,13 +199,8 @@ Corridor generate(uint32_t seed, uint8_t corridorIndex) {
   }
 
   // 2. How much room is left once everything is packed left at minimum size.
+  // The host tests prove it is never negative for the caps above.
   int slack = kHazardMaxX - layout(corridor, nullptr);
-  if (slack < 0) {
-    // Cannot happen with the caps above; if tuning ever makes it possible, a
-    // fair small corridor is better than an overlapping one.
-    teachingCorridor(corridor);
-    slack = kHazardMaxX - layout(corridor, nullptr);
-  }
 
   // 3. Widen the lavas, never past what one off phase lets the hero cross.
   const int lavaCap = std::min(kLavaMaxW, lavaMaxWidthFor(corridor.lavaOffMs));
@@ -213,12 +229,6 @@ Corridor generate(uint32_t seed, uint8_t corridorIndex) {
     extraGap[i] = slack * weights[i] / weightSum;
   }
   layout(corridor, extraGap);
-
-  if (validate(corridor) != 0) {
-    // Belt and braces: never hand the game an unfair corridor.
-    teachingCorridor(corridor);
-    layout(corridor, nullptr);
-  }
   return corridor;
 }
 

@@ -24,28 +24,22 @@ float tiltFullG(Sensitivity sensitivity);
 // +x (lab::longAxisG, already low-passed).
 float heroSpeedPxS(float tiltG, Sensitivity sensitivity);
 
-// What the player did this frame. poke and quake are edges (one frame);
-// suspect is a level (lab::core::ShakeDetector::suspect).
+// What the player did this frame. poke is an edge (one frame).
 struct Inputs {
   float tiltG = 0.0f;
   bool poke = false;
-  bool quake = false;
-  bool suspect = false;
 };
 
 // What happened during one advance(), as bit flags.
 struct Events {
   enum Flag : uint16_t {
-    Poke = 1 << 0,         // a poke started
-    Kill = 1 << 1,         // a walker died (poke, quake or boulder)
-    Quake = 1 << 2,        // a charged quake fired
-    Death = 1 << 3,        // the hero died
-    Clear = 1 << 4,        // the hero reached the exit
-    RunDone = 1 << 5,      // the last corridor's wipe finished
-    QuakeDenied = 1 << 6,  // a shake without a full charge
-    AutoPaused = 1 << 7,   // the frame gap was too long: paused
-    Melt = 1 << 8,         // a boulder melted in live lava
-    Rewind = 1 << 9,       // a confirmed shake moved the hero back
+    Poke = 1 << 0,        // a poke started
+    Kill = 1 << 1,        // a walker died (poke or boulder)
+    Death = 1 << 2,       // the hero died
+    Clear = 1 << 3,       // the hero reached the exit
+    RunDone = 1 << 4,     // the last corridor's wipe finished
+    AutoPaused = 1 << 5,  // the frame gap was too long: paused
+    Melt = 1 << 6,        // a boulder melted in live lava
   };
   uint16_t bits = 0;
 
@@ -64,7 +58,6 @@ struct Entity {
   float homeX = 0.0f;   // centre of its idle wiggle
   int8_t dir = 1;
   bool charging = false;
-  uint16_t stunMs = 0;
   // Lava.
   uint16_t phaseMs = 0;
 
@@ -84,8 +77,9 @@ enum class DeathCause : uint8_t { None, Walker, Lava, Collapse };
 
 class Game {
  public:
-  // A run of kCorridorsPerRun corridors; corridor k is generate(baseSeed + k, k).
-  void startRun(uint32_t baseSeed, Sensitivity sensitivity);
+  // A run of kCorridorsPerRun corridors (kLongRunCorridors for Twist::LongRun);
+  // corridor k is generate(baseSeed + k, k, twist).
+  void startRun(uint32_t baseSeed, Sensitivity sensitivity, Twist twist = Twist::None);
   // A run of exactly this one corridor (tests and the solvability check).
   void startSingle(const Corridor &corridor, Sensitivity sensitivity);
   void stop();  // back to Idle
@@ -104,6 +98,7 @@ class Game {
   uint32_t phaseMs() const { return phaseMs_; }  // time inside Dying / Clearing
   uint8_t corridorIndex() const { return corridorIndex_; }
   uint8_t corridorsInRun() const { return corridorsInRun_; }
+  Twist twist() const { return twist_; }
   const Corridor &corridor() const { return corridor_; }
 
   // The score: time spent playing plus kDeathPenaltyMs per death. The clock
@@ -123,37 +118,31 @@ class Game {
 
   float collapseX() const;  // right edge of the collapsed floor; 0 before it starts
   LavaPhase lavaPhase(const Entity &lava) const;
-  bool heroFrozen() const { return frozen_; }
   bool heroPushing() const { return pushing_; }
+  // +1 facing the exit, -1 facing the start: the last direction he moved.
+  int8_t heroFacing() const { return heroFacing_; }
 
   bool pokeActive() const { return pokeActiveMs_ > 0; }
   bool pokeReady() const { return pokeCooldownMs_ == 0; }
-  uint32_t quakeChargeMs() const { return quakeChargeMs_; }
-  bool quakeReady() const { return quakeChargeMs_ >= kQuakeRechargeMs; }
-  uint16_t quakeFlashMs() const { return quakeFlashMs_; }
   uint16_t killMarkMs() const { return killMarkMs_; }
   float killMarkX() const { return killMarkX_; }
 
   // Test hooks: place things exactly.
   Entity &heroForTest() { return hero_; }
   Entity &entityForTest(int index) { return entities_[index]; }
-  void setQuakeChargeForTest(uint32_t ms) { quakeChargeMs_ = ms; }
 
  private:
   void begin(Sensitivity sensitivity);
   void loadCorridor();
   void step(const Inputs &inputs, Events &events);
-  void stepPlaying(const Inputs &inputs, bool poke, bool quake, Events &events);
+  void stepPlaying(const Inputs &inputs, bool poke, Events &events);
   void moveHeroAndBoulders(float heroSpeedPxS);
   void moveWalkers();
   void resolveBoulders(Events &events);
   void swallowBehindCollapse();
   void pokeKill(Events &events);
-  void fireQuake(Events &events);
-  void rewindHero(Events &events);
   void killWalker(Entity &walker, Events &events);
   DeathCause heroDeathCause() const;
-  void fillHistory();
 
   Corridor corridor_;
   Entity hero_;
@@ -162,8 +151,9 @@ class Game {
 
   Phase phase_ = Phase::Idle;
   Sensitivity sensitivity_ = Sensitivity::Med;
+  Twist twist_ = Twist::None;
   bool paused_ = false;
-  bool generated_ = false;  // corridors come from generate(baseSeed_ + k, k)
+  bool generated_ = false;  // corridors come from generate(baseSeed_ + k, k, twist_)
   uint32_t baseSeed_ = 0;
   uint8_t corridorIndex_ = 0;
   uint8_t corridorsInRun_ = 0;
@@ -179,19 +169,12 @@ class Game {
   float deathX_ = 0.0f;
 
   bool pendingPoke_ = false;
-  bool pendingQuake_ = false;
-  bool frozen_ = false;
   bool pushing_ = false;
-  uint16_t suspectMs_ = 0;
+  int8_t heroFacing_ = 1;
   uint16_t pokeActiveMs_ = 0;
   uint16_t pokeCooldownMs_ = 0;
-  uint32_t quakeChargeMs_ = kQuakeRechargeMs;
-  uint16_t quakeFlashMs_ = 0;
   uint16_t killMarkMs_ = 0;
   float killMarkX_ = 0.0f;
-
-  float history_[kHistoryEntries] = {};  // hero left edge, one entry per step
-  uint8_t historyHead_ = 0;              // next slot to write
 };
 
 }  // namespace lab::barcrawl

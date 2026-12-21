@@ -1,294 +1,319 @@
 #include "lab/barcrawl/BarCrawlView.h"
 
 #include <cstdio>
+#include <cstdlib>
 
-#include "lab/barcrawl/core/BarCrawlTuning.h"
-#include "lab/core/MotionMath.h"
+#include "lab/core/LabFormat.h"
+#include "lab/ui/LabText.h"
 
 namespace lab::barcrawl {
 
 namespace {
 
-constexpr int kTextScale = 2;     // 10 x 14 px glyphs, 12 px advance, 53 per line
-constexpr int kTitleScale = 4;
-constexpr int kResultScale = 3;
-constexpr int kMarginX = 60;      // thumb zone inset
+using namespace lab::ui;
+
+// The lane band: full-bleed, between the header and footer slots.
+constexpr int kLaneTop = 30;
+constexpr int kLaneBottom = kLaneTop + kLaneRows;  // 142
+static_assert(kLaneTop >= kHeaderBottom && kLaneBottom <= kFooterTop, "lane between the slots");
+
+// Text inside the thumb inset.
+constexpr int kTextLeft = kThumbInsetX;
+constexpr int kTextRight = kScreenW - kThumbInsetX;  // 580
+constexpr int kFieldGapPx = 18;   // between a left and a right field on one row
+constexpr int kPenaltyGapPx = 12; // "+3" after the run clock
 
 // Title rows.
-constexpr int kTitleNameY = 6;
+constexpr int kTitleNameY = kHeaderTextY;
 constexpr int kRulerTop = 40;
 constexpr int kRulerBottom = 68;
 constexpr int kRulerLineY = 54;
+constexpr int kRulerStaleY = bodyRowY(1);  // 52
 constexpr int kRulerLeft = 76;
 constexpr int kRulerRight = 564;
-constexpr int kRulerDotPx = 12;
-constexpr float kRulerFullG = 0.6f;  // tilt at the end of the ruler
-constexpr int kTitleDailyY = 76;
-constexpr int kTitleHintY = 98;
-constexpr int kTitleSensY = 120;
-constexpr int kTitleStartY = 146;
+constexpr float kRulerEndG = 0.6f;         // tilt at either end of the ruler
+constexpr int kDayRowY = bodyRowY(2);      // 74
+constexpr int kStatusRowY = bodyRowY(3);   // 96
+constexpr int kHintRowY = bodyRowY(4);     // 118
 
-// Footer.
-constexpr int kMeterLabelW = 72;
-constexpr int kMeterW = 100;
-constexpr int kMeterH = 10;
-constexpr int kMeterGap = 16;
+// Result body: the hero number sits centred in y 26..112, above the stats row.
+constexpr int kHeroTop = kBodyTop;
+constexpr int kHeroBottom = 112;
+constexpr int kStatsRowY = bodyRowY(4);    // 118
+constexpr uint8_t kHeroSerifPct = 100;
 
-const char *sensitivityName(Sensitivity sensitivity) {
-  switch (sensitivity) {
-    case Sensitivity::Low:
-      return "LOW";
-    case Sensitivity::Med:
-      return "MED";
-    case Sensitivity::High:
-      return "HIGH";
+// The hold meter under the footer text.
+constexpr int kMeterY = 170;
+constexpr int kMeterH = 2;
+
+constexpr char kStaleSensor[] = "NO MOTION DATA - SENSOR STOPPED ANSWERING";
+constexpr char kNoClockStatus[] = "LAB > SET CLOCK FOR THE DAILY";
+constexpr char kNoClockFace[] = "RANDOM PRACTICE";
+constexpr char kFirstRunHint[] = "FIRST RUN IS PRACTICE";
+constexpr char kOptionsHint[] = "SWIPE UP OR DOWN FOR OPTIONS";
+constexpr char kNoImuDetail[] = "BAR CRAWL STEERS BY TILTING THE BAR";
+static_assert(core::tinyTextOk(kStaleSensor), "tiny font");
+static_assert(core::tinyTextOk(kNoClockStatus), "tiny font");
+static_assert(core::tinyTextOk(kNoImuDetail), "tiny font");
+
+// "21.3" / "+2.1" / "-0.4".
+void seconds(uint32_t ms, char *out, size_t size) { core::formatSeconds(ms, out, size); }
+void signedSeconds(int32_t ms, char *out, size_t size) {
+  out[0] = ms < 0 ? '-' : '+';
+  core::formatSeconds(static_cast<uint32_t>(std::abs(ms)), out + 1, size - 1);
+}
+
+// A header or footer row inside the thumb inset: left text, right text ending
+// at x 580. The caller clears the band.
+void slotRow(DisplayManager &d, int y, const char *left, uint16_t leftColor, const char *right,
+             uint16_t rightColor) {
+  int rightW = 0;
+  if (right != nullptr && right[0] != '\0') {
+    rightW = d.canvasTinyTextWidth(right, kScaleBody);
+    textRight(d, right, kTextRight, y, rightColor);
   }
-  return "MED";
+  if (left != nullptr && left[0] != '\0') {
+    text(d, left, kTextLeft, y, leftColor, kScaleBody,
+         kTextRight - kTextLeft - (rightW > 0 ? rightW + kFieldGapPx : 0));
+  }
 }
 
-void centered(DisplayManager &display, const char *text, int y, uint16_t color, int scale) {
-  display.canvasTinyTextCentered(text, y, color, scale);
+void clearHeader(DisplayManager &d) {
+  d.canvasFillRect(0, 0, kScreenW, kHeaderBottom, d.themeBackground());
 }
 
-void rightAligned(DisplayManager &display, const char *text, int rightX, int y, uint16_t color) {
-  display.canvasTinyText(text, rightX - display.canvasTinyTextWidth(text, kTextScale), y, color,
-                         kTextScale);
+void paintFooter(DisplayManager &d, const FooterInfo &footer) {
+  if (footer.note != nullptr) {
+    footerNote(d, footer.note, footer.noteProblem);
+  } else {
+    d.canvasFillRect(0, kFooterTop, kScreenW, kScreenH - kFooterTop, d.themeBackground());
+    slotRow(d, kFooterTextY, footer.left, footer.leftAccent ? d.themeFocus() : d.themeDim(),
+            footer.right, d.themeDim());
+  }
+  if (footer.meter) {
+    meter(d, 0, kMeterY, kScreenW, kMeterH, static_cast<float>(footer.holdPermille) / 1000.0f,
+          d.themeFocus());
+  }
 }
 
-void paintRuler(DisplayManager &display, const RulerInfo &ruler) {
-  const uint16_t dim = display.themeDim();
-  const int width = display.canvasWidth();
-  display.canvasFillRect(0, kRulerTop, width, kRulerBottom - kRulerTop, display.themeBackground());
+void paintRuler(DisplayManager &d, const RulerInfo &ruler) {
+  d.canvasFillRect(0, kRulerTop, kScreenW, kRulerBottom - kRulerTop, d.themeBackground());
   if (!ruler.haveTilt) {
     // Never a frozen dot: that looks exactly like a bar lying flat.
-    centered(display, "NO MOTION DATA - SENSOR STOPPED ANSWERING", kRulerLineY - 7,
-             display.themeFocus(), kTextScale);
+    textCentered(d, kStaleSensor, kRulerStaleY, d.themeFocus(), kScaleBody, kTextLeft);
     return;
   }
-  const int center = (kRulerLeft + kRulerRight) / 2;
-  const int half = (kRulerRight - kRulerLeft) / 2;
-  display.canvasFillRect(kRulerLeft, kRulerLineY, kRulerRight - kRulerLeft, 1, dim);
-  // Ticks: centre, the dead zone, and full speed for the chosen sensitivity.
-  const float marksG[] = {0.0f, kTiltDeadG, tiltFullG(ruler.sensitivity)};
-  const int marksHalfH[] = {10, 3, 7};
-  for (int i = 0; i < 3; ++i) {
-    const int offset = static_cast<int>(marksG[i] / kRulerFullG * static_cast<float>(half));
-    display.canvasFillRect(center + offset, kRulerLineY - marksHalfH[i], 1, marksHalfH[i] * 2 + 1, dim);
-    display.canvasFillRect(center - offset, kRulerLineY - marksHalfH[i], 1, marksHalfH[i] * 2 + 1, dim);
+  // Ticks: the dead zone and full speed for the chosen sensitivity (the centre
+  // tick is the ruler's own).
+  const float ticks[] = {kTiltDeadG, ruler.fullG};
+  tiltRuler(d, kRulerLeft, kRulerRight, kRulerLineY, ticks, 2, kRulerEndG, ruler.tiltG, true);
+}
+
+void paintRunHeader(DisplayManager &d, const HudInfo &hud) {
+  clearHeader(d);
+  char count[8];
+  std::snprintf(count, sizeof(count), "%u/%u", static_cast<unsigned>(hud.corridor) + 1,
+                static_cast<unsigned>(hud.corridors));
+  slotRow(d, kHeaderTextY, count, d.themeWord(), hud.daily ? "DAILY" : "PRACTICE", d.themeDim());
+
+  char clock[16];
+  seconds(hud.totalMs, clock, sizeof(clock));
+  const int clockW = d.canvasTinyTextWidth(clock, kScaleBody);
+  const int clockX = (kScreenW - clockW) / 2;
+  d.canvasTinyText(clock, clockX, kHeaderTextY, d.themeWord(), kScaleBody);
+  if (hud.penalty) {
+    char penalty[8];
+    std::snprintf(penalty, sizeof(penalty), "+%lu", static_cast<unsigned long>(kDeathPenaltyMs / 1000));
+    d.canvasTinyText(penalty, clockX + clockW + kPenaltyGapPx, kHeaderTextY, d.themeFocus(),
+                     kScaleBody);
   }
-  const float position = core::clampf(ruler.tiltG / kRulerFullG, -1.0f, 1.0f);
-  const int dotX = center + static_cast<int>(position * static_cast<float>(half));
-  display.canvasFillRect(dotX - kRulerDotPx / 2, kRulerLineY - kRulerDotPx / 2, kRulerDotPx,
-                         kRulerDotPx, display.themeFocus());
-  if (ruler.flick) {
-    // The flick check: a recognised up-down flick brackets the whole ruler.
-    display.canvasFillRect(kRulerLeft - 8, kRulerTop + 2, 3, kRulerBottom - kRulerTop - 4,
-                           display.themeWord());
-    display.canvasFillRect(kRulerRight + 5, kRulerTop + 2, 3, kRulerBottom - kRulerTop - 4,
-                           display.themeWord());
-  }
+}
+
+// The rows next to the lane belong to no band helper: clear them so a full
+// repaint never leaves stale pixels there.
+void clearLaneGaps(DisplayManager &d) {
+  d.canvasFillRect(0, kHeaderBottom, kScreenW, kLaneTop - kHeaderBottom, d.themeBackground());
+  d.canvasFillRect(0, kLaneBottom, kScreenW, kFooterTop - kLaneBottom, d.themeBackground());
+}
+
+void flushChrome(DisplayManager &d) {
+  d.canvasFlushBand(0, kLaneTop);
+  d.canvasFlushBand(kLaneBottom, kScreenH);
 }
 
 }  // namespace
 
-void formatSeconds(char *out, size_t size, uint32_t ms) {
-  std::snprintf(out, size, "%lu.%lu", static_cast<unsigned long>(ms / 1000),
-                static_cast<unsigned long>((ms % 1000) / 100));
-}
-
-LanePalette lanePalette(DisplayManager &display) {
+LanePalette lanePalette(DisplayManager &display, bool dimmed) {
+  auto panel = [&](uint16_t rgb565) {
+    return DisplayManager::toPanel(dimmed ? display.blend(rgb565, kAlphaMid) : rgb565);
+  };
+  const uint16_t word = display.themeWord();
+  const uint16_t dim = display.themeDim();
+  const uint16_t focus = display.themeFocus();
   LanePalette palette;
   palette.background = DisplayManager::toPanel(display.themeBackground());
-  palette.hero = DisplayManager::toPanel(display.themeWord());
-  palette.walker = DisplayManager::toPanel(display.themeFocus());
-  palette.lava = DisplayManager::toPanel(display.themeFocus());
-  palette.ember = DisplayManager::toPanel(display.themeDim());
-  palette.boulder = DisplayManager::toPanel(display.themeDim());
-  palette.gate = DisplayManager::toPanel(display.themeWord());
-  palette.collapse = DisplayManager::toPanel(display.themeDim());
-  palette.ghost = DisplayManager::toPanel(display.blend(display.themeDim(), 170));
-  palette.bright = DisplayManager::toPanel(display.themeWord());
-  palette.flash = DisplayManager::toPanel(display.blend(display.themeWord(), 70));
+  palette.hero = panel(word);
+  palette.walker = panel(focus);
+  palette.lava = panel(focus);
+  palette.ember = panel(dim);
+  palette.boulder = panel(word);
+  palette.gate = panel(word);
+  palette.collapse = panel(dim);
+  palette.ghost = panel(display.blend(dim, kAlphaMid));
+  palette.bright = panel(word);
   return palette;
 }
 
-void drawTitleRuler(DisplayManager &display, const RulerInfo &ruler, bool flush) {
-  paintRuler(display, ruler);
-  if (flush) {
-    display.canvasFlushBand(kRulerTop, kRulerBottom);
-  }
+void flushLane(DisplayManager &display, Lane &lane, const Game &game, const LanePalette &palette,
+               uint32_t animMs, const GhostTrack *ghost) {
+  float ghostX = 0.0f;
+  const bool ghostVisible =
+      ghost != nullptr && ghost->lookup(game.playMs(), game.corridorIndex(), ghostX);
+  lane.prepare(game, palette, animMs, ghostVisible, ghostX);
+  auto column = [](void *ctx, int x, int, int count, uint16_t *pixels) {
+    static_cast<const Lane *>(ctx)->column(x, count, pixels);
+  };
+  display.flushColumnsDirect(kLaneTop, kLaneBottom, column, &lane);
 }
 
-void drawTitle(DisplayManager &display, const TitleInfo &title, const RulerInfo &ruler) {
+void drawTitleRuler(DisplayManager &display, const RulerInfo &ruler) {
+  paintRuler(display, ruler);
+  display.canvasFlushBand(kRulerTop, kRulerBottom);
+}
+
+void drawTitle(DisplayManager &display, const TitleInfo &title, const RulerInfo &ruler,
+               const FooterInfo &footer) {
   const uint16_t word = display.themeWord();
   const uint16_t dim = display.themeDim();
-  const uint16_t focus = display.themeFocus();
-  char line[80];
-  char seconds[16];
+  char line[64];
+  char a[16];
+  char b[16];
 
   display.canvasClear();
-  centered(display, "BAR CRAWL", kTitleNameY, word, kTitleScale);
+  textCentered(display, "BAR CRAWL", kTitleNameY, word, kScaleDisplay, kTextLeft);
   paintRuler(display, ruler);
 
-  if (title.clockValid) {
-    if (title.bestMs > 0) {
-      formatSeconds(seconds, sizeof(seconds), title.bestMs);
+  if (title.status == DailyStatus::NoClock) {
+    textCentered(display, kNoClockFace, kDayRowY, word, kScaleBody, kTextLeft);
+    textCentered(display, kNoClockStatus, kStatusRowY, dim, kScaleBody, kTextLeft);
+  } else {
+    if (title.parMs > 0) {
+      seconds(title.parMs, a, sizeof(a));
+      std::snprintf(line, sizeof(line), "%s - %s  PAR %s S", title.weekday, title.twist, a);
     } else {
-      std::snprintf(seconds, sizeof(seconds), "--");
+      std::snprintf(line, sizeof(line), "%s - %s", title.weekday, title.twist);
     }
-    std::snprintf(line, sizeof(line), "DAILY %s  STREAK %u  BEST %s", title.date.c_str(),
-                  static_cast<unsigned>(title.streak), seconds);
-    centered(display, line, kTitleDailyY, word, kTextScale);
-  } else {
-    centered(display, "DAILY NEEDS CLOCK - LAB > SET CLOCK", kTitleDailyY, focus, kTextScale);
-  }
+    textCentered(display, line, kDayRowY, word, kScaleBody, kTextLeft);
 
-  centered(display, "TILT TO RUN - TAP TO POKE - FLICK FOR QUAKE", kTitleHintY, dim, kTextScale);
-
-  if (title.note != nullptr) {
-    centered(display, title.note, kTitleSensY, focus, kTextScale);
-  } else {
-    std::snprintf(line, sizeof(line), "SENS %s - SWIPE UP OR DOWN%s",
-                  sensitivityName(title.sensitivity), title.soundOk ? "" : " - NO SPEAKER");
-    centered(display, line, kTitleSensY, dim, kTextScale);
+    const unsigned streak = title.streak;
+    if (title.status == DailyStatus::Dnf) {
+      std::snprintf(line, sizeof(line), "TODAY DNF  STREAK %u", streak);
+    } else if (title.status == DailyStatus::Done) {
+      seconds(title.dayMs, a, sizeof(a));
+      if (title.parMs > 0) {
+        signedSeconds(static_cast<int32_t>(title.dayMs) - static_cast<int32_t>(title.parMs), b,
+                      sizeof(b));
+        std::snprintf(line, sizeof(line), "TODAY %s S (%s)  STREAK %u", a, b, streak);
+      } else {
+        std::snprintf(line, sizeof(line), "TODAY %s S  STREAK %u", a, streak);
+      }
+    } else if (title.haveBest) {
+      signedSeconds(title.bestVsParMs, b, sizeof(b));
+      std::snprintf(line, sizeof(line), "STREAK %u  BEST %s S VS PAR", streak, b);
+    } else {
+      std::snprintf(line, sizeof(line), "STREAK %u  NO BEST YET", streak);
+    }
+    textCentered(display, line, kStatusRowY, word, kScaleBody, kTextLeft);
   }
-
-  if (!title.clockValid) {
-    centered(display, "TAP FOR A PRACTICE RUN", kTitleStartY, word, kTextScale);
-  } else if (title.dailyDone) {
-    formatSeconds(seconds, sizeof(seconds), title.dayMs);
-    std::snprintf(line, sizeof(line), "TODAY %s S - TAP TO PRACTICE IT AGAIN", seconds);
-    centered(display, line, kTitleStartY, word, kTextScale);
-  } else {
-    centered(display, "TAP TO START TODAY'S RUN", kTitleStartY, word, kTextScale);
-  }
+  textCentered(display, title.firstRunFree ? kFirstRunHint : kOptionsHint, kHintRowY, dim,
+               kScaleBody, kTextLeft);
+  paintFooter(display, footer);
   display.canvasFlush();
 }
 
-void drawHud(DisplayManager &display, const HudInfo &hud) {
-  const int width = display.canvasWidth();
-  const int y = kHudTop + 2;
-  char text[24];
-  display.canvasFillRect(0, kHudTop, width, kHudBottom - kHudTop, display.themeBackground());
-
-  std::snprintf(text, sizeof(text), "%u/%u", static_cast<unsigned>(hud.corridor) + 1,
-                static_cast<unsigned>(hud.corridors));
-  display.canvasTinyText(text, kMarginX, y, display.themeWord(), kTextScale);
-
-  formatSeconds(text, sizeof(text), hud.totalMs);
-  const int clockW = display.canvasTinyTextWidth(text, kTextScale);
-  const int clockX = (width - clockW) / 2;
-  display.canvasTinyText(text, clockX, y, display.themeWord(), kTextScale);
-  if (hud.penaltyFlash) {
-    std::snprintf(text, sizeof(text), "+%lu",
-                  static_cast<unsigned long>(kDeathPenaltyMs / 1000));
-    display.canvasTinyText(text, clockX + clockW + 12, y, display.themeFocus(), kTextScale);
-  }
-
-  rightAligned(display, hud.daily ? "DAILY" : "PRACTICE", width - kMarginX, y, display.themeDim());
+void drawRunHeader(DisplayManager &display, const HudInfo &hud) {
+  paintRunHeader(display, hud);
+  display.canvasFlushBand(0, kHeaderBottom);
 }
 
 void drawFooter(DisplayManager &display, const FooterInfo &footer) {
-  const int width = display.canvasWidth();
-  const int textY = kFooterTop + 3;
-  const uint16_t word = display.themeWord();
-  const uint16_t dim = display.themeDim();
-  display.canvasFillRect(0, kFooterTop, width, kFooterBottom - kFooterTop, display.themeBackground());
-
-  // Quake meter: an outline that fills over kQuakeRechargeMs. Full is also
-  // marked by shape (end caps), not only by brightness.
-  const bool ready = footer.chargeMs >= kQuakeRechargeMs;
-  const int meterX = kMarginX + kMeterLabelW;
-  const int meterY = kFooterTop + (kFooterBottom - kFooterTop - kMeterH) / 2;
-  display.canvasTinyText("QUAKE", kMarginX, textY, ready ? word : dim, kTextScale);
-  display.canvasFillRect(meterX, meterY, kMeterW, 1, dim);
-  display.canvasFillRect(meterX, meterY + kMeterH - 1, kMeterW, 1, dim);
-  display.canvasFillRect(meterX, meterY, 1, kMeterH, dim);
-  display.canvasFillRect(meterX + kMeterW - 1, meterY, 1, kMeterH, dim);
-  const uint32_t charge = footer.chargeMs > kQuakeRechargeMs ? kQuakeRechargeMs : footer.chargeMs;
-  const int fill = static_cast<int>(static_cast<uint32_t>(kMeterW - 4) * charge / kQuakeRechargeMs);
-  display.canvasFillRect(meterX + 2, meterY + 2, fill, kMeterH - 4, ready ? word : dim);
-  if (ready) {
-    display.canvasFillRect(meterX - 4, meterY - 2, 2, kMeterH + 4, word);
-    display.canvasFillRect(meterX + kMeterW + 2, meterY - 2, 2, kMeterH + 4, word);
-  }
-
-  if (footer.hint != nullptr && footer.hint[0] != '\0') {
-    display.canvasTinyText(footer.hint, meterX + kMeterW + kMeterGap, textY,
-                           footer.alert ? display.themeFocus() : dim, kTextScale);
-  }
+  paintFooter(display, footer);
+  display.canvasFlushBand(kFooterTop, kScreenH);
 }
 
-void drawPaused(DisplayManager &display, const HudInfo &hud, const char *reason, const char *note) {
-  display.canvasClear();
-  drawHud(display, hud);
-  centered(display, "PAUSED - TAP TO RESUME - BOOT TO QUIT", 70, display.themeWord(), kTextScale);
-  if (reason != nullptr && reason[0] != '\0') {
-    centered(display, reason, 98, display.themeFocus(), kTextScale);
-  }
-  if (note != nullptr && note[0] != '\0') {
-    centered(display, note, 124, display.themeFocus(), kTextScale);
-  }
-  display.canvasFlush();
+void drawRunChrome(DisplayManager &display, const HudInfo &hud, const FooterInfo &footer) {
+  paintRunHeader(display, hud);
+  clearLaneGaps(display);
+  paintFooter(display, footer);
+  flushChrome(display);
 }
 
-void drawResult(DisplayManager &display, const ResultInfo &result) {
-  const uint16_t word = display.themeWord();
-  const uint16_t dim = display.themeDim();
-  const uint16_t focus = display.themeFocus();
-  char line[80];
-  char run[16];
-  char best[16];
-  formatSeconds(run, sizeof(run), result.runMs);
+void drawPausedChrome(DisplayManager &display, const PauseInfo &pause, const FooterInfo &footer) {
+  clearHeader(display);
+  char clock[16];
+  char left[32];
+  seconds(pause.totalMs, clock, sizeof(clock));
+  std::snprintf(left, sizeof(left), "PAUSED  %s", clock);
+  slotRow(display, kHeaderTextY, left, display.themeWord(), pause.reason,
+          pause.reasonAccent ? display.themeFocus() : display.themeDim());
+  clearLaneGaps(display);
+  paintFooter(display, footer);
+  flushChrome(display);
+}
 
+void drawResult(DisplayManager &display, const ResultInfo &result, const FooterInfo &footer) {
+  char line[64];
+  char a[16];
+  char b[16];
+  char c[16];
   display.canvasClear();
+
+  // Header: what was played, and NEW BEST or the battery, as renderMenu shows it.
+  if (result.daily) {
+    core::formatDate(result.day, a, sizeof(a));
+    std::snprintf(line, sizeof(line), "DAILY %s", a);
+  } else {
+    std::snprintf(line, sizeof(line), "PRACTICE");
+  }
+  if (result.newBest) {
+    slotRow(display, kHeaderTextY, line, display.themeDim(), "NEW BEST", display.themeFocus());
+  } else {
+    slotRow(display, kHeaderTextY, line, display.themeDim(), display.batteryLabel().c_str(),
+            display.themeFooter());
+  }
+
+  // The run time as the one hero number.
+  seconds(result.runMs, a, sizeof(a));
+  const int heroW = display.canvasSerifTextWidth(a, kHeroSerifPct);
+  const int heroH = display.canvasSerifLineHeight(kHeroSerifPct);
+  const int heroY = kHeroTop + (heroH < kHeroBottom - kHeroTop ? (kHeroBottom - kHeroTop - heroH) / 2 : 0);
+  display.canvasSerifText(a, (kScreenW - heroW) / 2, heroY, display.themeWord(), kHeroSerifPct);
+
+  // Stats: par and the gap to it, then the streak (scored) or the session best.
+  line[0] = '\0';
+  int used = 0;
+  if (result.parMs > 0) {
+    seconds(result.parMs, a, sizeof(a));
+    signedSeconds(static_cast<int32_t>(result.runMs) - static_cast<int32_t>(result.parMs), b,
+                  sizeof(b));
+    used = std::snprintf(line, sizeof(line), "PAR %s  %s S", a, b);
+  }
+  const char *sep = used > 0 ? "  " : "";
   if (result.scored) {
-    formatSeconds(best, sizeof(best), result.bestMs);
-    std::snprintf(line, sizeof(line), "RUN %s S  BEST %s  STREAK %u", run, best,
+    std::snprintf(line + used, sizeof(line) - used, "%sSTREAK %u", sep,
                   static_cast<unsigned>(result.streak));
   } else if (result.haveSessionBest) {
-    formatSeconds(best, sizeof(best), result.sessionBestMs);
-    std::snprintf(line, sizeof(line), "PRACTICE %s S  SESSION BEST %s", run, best);
-  } else {
-    std::snprintf(line, sizeof(line), "PRACTICE %s S", run);
+    seconds(result.sessionBestMs, c, sizeof(c));
+    std::snprintf(line + used, sizeof(line) - used, "%sSESSION BEST %s", sep, c);
   }
-  const int scale =
-      display.canvasTinyTextWidth(line, kResultScale) <= display.canvasWidth() - 2 * 20 ? kResultScale
-                                                                                       : kTextScale;
-  centered(display, line, 28, word, scale);
+  textCentered(display, line, kStatsRowY, display.themeDim(), kScaleBody, kTextLeft);
 
-  if (result.deaths == 0) {
-    centered(display, "NO DEATHS", 72, dim, kTextScale);
-  } else {
-    std::snprintf(line, sizeof(line), "DEATHS %u (+%lu S)", static_cast<unsigned>(result.deaths),
-                  static_cast<unsigned long>(result.deaths * (kDeathPenaltyMs / 1000)));
-    centered(display, line, 72, dim, kTextScale);
-  }
-
-  if (result.saveFailed) {
-    // Shown, not swallowed: the streak on the title would otherwise just be wrong tomorrow.
-    centered(display, "COULD NOT SAVE THIS RESULT (STORAGE ERROR)", 96, focus, kTextScale);
-  } else if (result.scored) {
-    std::snprintf(line, sizeof(line), "%sDAILY %s SCORED", result.newBest ? "NEW BEST - " : "",
-                  result.date.c_str());
-    centered(display, line, 96, word, kTextScale);
-  } else if (result.clockValid) {
-    centered(display, "PRACTICE - TODAY'S DAILY IS ALREADY SCORED", 96, dim, kTextScale);
-  } else {
-    centered(display, "DAILY NEEDS CLOCK - LAB > SET CLOCK", 96, focus, kTextScale);
-  }
-
-  if (result.note != nullptr && result.note[0] != '\0') {
-    centered(display, result.note, 118, focus, kTextScale);
-  }
-  centered(display, "TAP TO RUN AGAIN - BOOT FOR LAB LIST", 140, dim, kTextScale);
+  paintFooter(display, footer);
   display.canvasFlush();
 }
 
 void drawNoMotionSensor(DisplayManager &display) {
-  display.canvasClear();
-  centered(display, "NEEDS MOTION SENSOR", 52, display.themeFocus(), kResultScale);
-  centered(display, "NO IMU ANSWERED - TAP TO GO BACK", 108, display.themeDim(), kTextScale);
+  notice(display, kNoMotionSensor, kNoImuDetail, kBackToLab, true);
   display.canvasFlush();
 }
 
