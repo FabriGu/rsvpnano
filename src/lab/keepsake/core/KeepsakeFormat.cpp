@@ -540,7 +540,11 @@ size_t tinyLabel(const char *in, char *out, size_t outSize) {
     } else if (isControl(byte) || byte == 0xA0) {
       label.put(' ');  // a control character, or a no-break space
     } else {
-      label.put(core::isTinyGlyph(static_cast<char>(byte)) ? static_cast<char>(byte) : '?');  // one byte is one character
+      // One byte is one character. The font draws an apostrophe; isTinyGlyph
+      // rejects it only to keep it out of fixed UI strings, and book text is
+      // full of them.
+      const char glyph = static_cast<char>(byte);
+      label.put(glyph == '\'' || core::isTinyGlyph(glyph) ? glyph : '?');
     }
   }
   return label.length();

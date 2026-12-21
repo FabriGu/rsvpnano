@@ -99,19 +99,16 @@ constexpr uint8_t kCardScalePercents[] = {60, 48, 38, 30};  // largest that fits
 constexpr size_t kCardScaleCount = sizeof(kCardScalePercents) / sizeof(kCardScalePercents[0]);
 // The quote fills the body band (y 26..146, docs/lab-style.md): at each scale
 // as many lines as fit in this height, at most kCardLinesCap.
-constexpr int kCardAreaHeight = 120;
+constexpr int kCardAreaHeight = 120;           // = ui::kBodyBottom - ui::kBodyTop (asserted)
 constexpr int kCardLineGapPx = 4;
 constexpr size_t kCardLinesCap = 8;            // the layout's line buffer
-constexpr int kCardTextWidthPx = 616;          // 640 less the 12 px margins
+constexpr int kCardTextWidthPx = 616;          // = ui::kScreenW - 2 * ui::kMarginX (asserted)
 constexpr size_t kCardMaxWords = 60;           // bounds the work; cut with "..." only if 30% overflows
 // "BACK TO MY PLACE" puts a book's old place back only while that book is
 // still within this many words of where the jump opened it. Further than that
 // the reader has read on, and the newer place is the one to keep. About five
 // minutes of reading: enough to re-read the passage around a keep.
 constexpr uint32_t kReturnNearWords = 2000;
-// The two header warnings (no motion sensor, no speaker) take turns this often.
-constexpr uint32_t kHeaderRotateMs = 4000;
-constexpr uint32_t kHoldRepaintMs = 33;        // hold meter: 30 fps at most
 
 // --- Quotes standby face ------------------------------------------------------
 constexpr size_t kFaceMaxQuotes = 64;

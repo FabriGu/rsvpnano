@@ -44,7 +44,10 @@ Framework contract: [../lab-modes.md](../lab-modes.md). Code: `src/lab/keepsake/
   for a keep and a swap, Tick for an undo, Refused when a keep is turned down
   (`ALREADY KEPT`, `TOO MANY KEEPS`, `DEMO TEXT`, `NO EARLIER SENTENCE`,
   `NOTHING TO KEEP HERE`), Error when the write fails. With no speaker the
-  deck header says `NO SPEAKER - WATCH THE NOTE`.
+  deck header says `NO SPEAKER - WATCH THE NOTE`. The reader-side cue
+  blocks while it plays, so playing, every cue is followed by a restart of
+  the current word's time (the KEPT replay, or the word on screen when
+  nothing moves): the reader never skips words to catch up.
 
 Footer notes you may see instead (problems are in the accent colour and stay
 2.5 s, `ui::kProblemNoteMs`; the rest are ink for 1.2 s):
@@ -55,7 +58,7 @@ Footer notes you may see instead (problems are in the accent colour and stay
 | `NOT SAVED - DEMO TEXT` | the built-in demo text is loaded, not a book |
 | `NO SD CARD` | no card; nothing written |
 | `TOO MANY KEEPS - WAIT A MINUTE` | more than 3 keeps in a minute: further ones are dropped for 60 s |
-| `NO EARLIER SENTENCE` | second shake at the first sentence of the book |
+| `NO EARLIER SENTENCE` | second shake at the first sentence of the book: the first keep stands, and the note stays up for a fresh 3 s window, until it is written (a third shake still undoes it) |
 | `KEEP NOT SAVED - SD CARD ERROR` | the card refused the write (details on Serial, `[keepsake]`) |
 | `KEPT - MARKDOWN FILE NOT WRITTEN` | the keep is in the index, the `.md` export failed |
 | `LAST KEEP NOT SAVED - ...` / `LAST KEEP: MARKDOWN FILE NOT WRITTEN` | the keep was written while you were leaving the reader and it failed; shown the next time the reader or the deck opens |
@@ -100,7 +103,8 @@ date dropped), `7/31` on the right.
   `BOOK NOT FOUND - HOLD TO FORGET` (or `BOOK CHANGED`); nothing is rolled
   back. Hold the card and tap to forget it (`FORGOTTEN`).
 - `BOOK NOT FOUND` / `BOOK CHANGED - NOTHING MOVED`: the file is gone, or the
-  word at the stored position is no longer the first word of the quote.
+  word at the stored position is no longer the first word of the quote. The
+  return point is put back as it was (or removed, if there was none).
 - Imported quotes cannot be deleted or opened; a tap says
   `IMPORTED QUOTE - NO BOOK TO OPEN`, a hold `IMPORTED QUOTE - EDIT QUOTES.TXT`.
 - **Shake to keep is the master switch** (`ks_on`). Toggling Knock while it is
@@ -114,12 +118,12 @@ date dropped), `7/31` on the right.
 - The first time the deck opens with keeps, the footer says once
   `SCREENSAVER > QUOTES SHOWS YOUR KEEPS` (`ks_tip`).
 
-### Export over Wi-Fi
+### Getting keeps off the device
 
-With Companion Sync on, `GET /api/keepsakes` streams every `/keepsakes/*.md`
-as one Markdown file (read-only; `503 no sd card` without a card, an empty
-`200` when there are no keeps yet). The sync page links it as
-"Keepsakes (Markdown)".
+Export over Wi-Fi. With Companion Sync on, `GET /api/keepsakes` streams
+every `/keepsakes/*.md` as one Markdown file (read-only; `503 no sd card`
+without a card, an empty `200` when there are no keeps yet). The sync page
+links it as "Keepsakes (Markdown)".
 
 ```
 curl http://<device-ip>/api/keepsakes > keeps.md

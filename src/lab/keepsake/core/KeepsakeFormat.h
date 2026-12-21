@@ -88,7 +88,8 @@ size_t firstQuoteWord(const char *text, char *out, size_t outSize);
 // Text for the 5x7 UI font: upper case, Latin-1 accented letters folded to
 // ASCII (A-acute to A, c-cedilla to C, sharp s to SS ...), control characters
 // to a space, and every other character the font lacks (other letters of the
-// storage encoding, ' = @ [ ] | $ ^ ~ { } \ and the like) to one '?'.
+// storage encoding, = @ [ ] | $ ^ ~ { } \ and the like) to one '?'. The
+// apostrophe stays: the font has it (only fixed UI strings avoid it).
 size_t tinyLabel(const char *in, char *out, size_t outSize);
 
 // A reader footer note that names a kept sentence by its first words, for when

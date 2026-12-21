@@ -38,6 +38,9 @@ static_assert(core::tinyTextOk(kUnreadable) && core::tinyTextOk(kReturnAction), 
 static_assert(core::tinyTextOk(kEmptyDetail) && core::tinyTextOk(kEmptyAction), "tiny font");
 static_assert(core::tinyTextOk(kKnockHint) && core::tinyTextOk(kNoCardDetail), "tiny font");
 static_assert(core::tinyTextOk(kStorageDetail) && core::tinyTextOk(kNoMemoryDetail), "tiny font");
+// core/ has no Arduino, so it cannot use lab::ui: tie its copies to the grid here.
+static_assert(kCardTextWidthPx == ui::kScreenW - 2 * ui::kMarginX, "the card spans the margins");
+static_assert(kCardAreaHeight == ui::kBodyBottom - ui::kBodyTop, "the card fills the body band");
 
 // "/books/books/Some Book.rsvp" -> "Some Book", as the library list shows it.
 String bookNameFromPath(const char *path) {

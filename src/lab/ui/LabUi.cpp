@@ -8,7 +8,6 @@ namespace lab::ui {
 namespace {
 
 constexpr int kGapPx = 18;          // between a left and a right field on one row
-constexpr int kTinyGlyphH = 7;
 constexpr int kRulerClearHalf = 14;
 constexpr int kRulerCentreHalf = 10;  // 21 px centre tick
 constexpr int kRulerTickHalf = 7;     // 15 px ticks

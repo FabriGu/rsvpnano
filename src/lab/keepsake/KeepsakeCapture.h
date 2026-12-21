@@ -6,6 +6,7 @@
 #include "lab/keepsake/core/KeepsakeFormat.h"
 #include "lab/keepsake/core/SentencePicker.h"
 #include "lab/keepsake/core/SwapWindow.h"
+#include "lab/ui/LabUi.h"
 
 namespace lab::keepsake {
 
@@ -33,10 +34,12 @@ class KeepsakeCapture final : public ReaderHook {
   void keep(ReaderHookHost &host, uint32_t onsetMs, bool knock);
   void swapToPrevious(ReaderHookHost &host, bool knock);
   void undo(ReaderHookHost &host);
-  bool buildPending(ReaderHookHost &host, const KeepSpan &span);
+  // False when the span gives nothing to keep; it said why, for refuseMs.
+  bool buildPending(ReaderHookHost &host, const KeepSpan &span, uint32_t refuseMs = ui::kNoteMs);
   void confirm(ReaderHookHost &host, const KeepSpan &span, const char *playingNote,
                const char *pausedPrefix);
-  void refuse(ReaderHookHost &host, const char *note);
+  void say(ReaderHookHost &host, const char *note, uint32_t noteMs, bool urgent, core::Cue c);
+  void refuse(ReaderHookHost &host, const char *note, uint32_t noteMs = ui::kNoteMs);
   void problem(ReaderHookHost &host, const char *note, core::Cue cue);
   void cue(ReaderHookHost &host, core::Cue c);
   void flushPending(ReaderHookHost &host, bool readerOpen);

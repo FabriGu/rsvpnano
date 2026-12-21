@@ -184,14 +184,23 @@ void KeepsakeCapture::cue(ReaderHookHost &host, Cue c) {
   }
 }
 
-void KeepsakeCapture::refuse(ReaderHookHost &host, const char *note) {
-  cue(host, Cue::Refused);
-  host.showFooterNote(note, ui::kNoteMs);
+// Cue, replay, footer note: in that order. The cue blocks for its length, so
+// playing, the current word's time restarts after it, or the reader would
+// skip words catching up. Restarting the word on screen moves nothing.
+void KeepsakeCapture::say(ReaderHookHost &host, const char *note, uint32_t noteMs, bool urgent, Cue c) {
+  cue(host, c);
+  if (host.isPlaying()) {
+    host.seekAndReplay(host.currentIndex());
+  }
+  host.showFooterNote(note, noteMs, urgent);
+}
+
+void KeepsakeCapture::refuse(ReaderHookHost &host, const char *note, uint32_t noteMs) {
+  say(host, note, noteMs, false, Cue::Refused);
 }
 
 void KeepsakeCapture::problem(ReaderHookHost &host, const char *note, Cue c) {
-  cue(host, c);
-  host.showFooterNote(note, ui::kProblemNoteMs, true);
+  say(host, note, ui::kProblemNoteMs, true, c);
 }
 
 void KeepsakeCapture::onGesture(ReaderHookHost &host, uint32_t onsetMs, bool knock) {
@@ -275,9 +284,13 @@ void KeepsakeCapture::keep(ReaderHookHost &host, uint32_t onsetMs, bool knock) {
 // The second gesture: the reader meant the sentence before the one replayed.
 // Whatever happens here, a third gesture inside the window undoes the keep.
 void KeepsakeCapture::swapToPrevious(ReaderHookHost &host, bool knock) {
+  // Refused, the first keep stays pending and the window restarts, so the
+  // refusal note lasts until the keep is written, like the KEPT note it
+  // replaces, and the undo still gets the whole window.
   const KeepSpan previous = sentenceBefore(pendingSpan_.start, host.wordCount(), endsSentence, &host);
   if (!previous.valid) {
-    refuse(host, kNoteNoEarlier);
+    refuse(host, kNoteNoEarlier, kSwapWindowMs);
+    window_.open(millis());
     gestures_.onKeep(millis());
     return;
   }
@@ -296,8 +309,9 @@ void KeepsakeCapture::swapToPrevious(ReaderHookHost &host, bool knock) {
   }
 
   const KeepSpan held = pendingSpan_;
-  if (!buildPending(host, previous)) {
+  if (!buildPending(host, previous, kSwapWindowMs)) {
     buildPending(host, held);  // nothing usable there: the first keep stands
+    window_.open(millis());
     gestures_.onKeep(millis());
     return;
   }
@@ -315,8 +329,7 @@ void KeepsakeCapture::swapToPrevious(ReaderHookHost &host, bool knock) {
 void KeepsakeCapture::undo(ReaderHookHost &host) {
   guard_.forgetLast();
   Serial.println("[keepsake] undone: nothing kept");
-  cue(host, Cue::Tick);
-  host.showFooterNote(kNoteNotKept, ui::kNoteMs);
+  say(host, kNoteNotKept, ui::kNoteMs, false, Cue::Tick);
   gestures_.onKeep(millis());
 }
 
@@ -337,7 +350,7 @@ void KeepsakeCapture::confirm(ReaderHookHost &host, const KeepSpan &span, const 
   }
 }
 
-bool KeepsakeCapture::buildPending(ReaderHookHost &host, const KeepSpan &span) {
+bool KeepsakeCapture::buildPending(ReaderHookHost &host, const KeepSpan &span, uint32_t refuseMs) {
   if (pending_ == nullptr) {
     pending_ = allocateBuffers<KeepRecord>("the pending keep");
     if (pending_ == nullptr) {
@@ -347,7 +360,7 @@ bool KeepsakeCapture::buildPending(ReaderHookHost &host, const KeepSpan &span) {
   }
   const size_t count = host.wordCount();
   if (count == 0 || span.start >= count || span.end >= count || span.end < span.start) {
-    refuse(host, kNoteEmpty);
+    refuse(host, kNoteEmpty, refuseMs);
     return false;
   }
 
@@ -393,7 +406,7 @@ bool KeepsakeCapture::buildPending(ReaderHookHost &host, const KeepSpan &span) {
   const bool anyWords = text.wordCount() > 0;
   text.finish(span.trimmedEnd);
   if (!anyWords) {
-    refuse(host, kNoteEmpty);
+    refuse(host, kNoteEmpty, refuseMs);
     return false;
   }
   return true;
@@ -424,16 +437,21 @@ void KeepsakeCapture::flushPending(ReaderHookHost &host, bool readerOpen) {
     return;
   }
 
-  // The write stalled the loop for a moment. Restart the current word's time
-  // so the reader does not skip words catching up.
+  // The write stalled the loop for a moment. A failure's cue blocks too, so
+  // problem() restarts the current word's time after it (cue, replay, note);
+  // otherwise it restarts here, so the reader does not skip words catching up.
+  if (status == StoreStatus::NoCard) {
+    problem(host, ui::kNoSdCard, Cue::Error);
+    return;
+  }
+  if (status != StoreStatus::Ok) {
+    problem(host, kNoteSaveFailed, Cue::Error);
+    return;
+  }
   if (host.isPlaying()) {
     host.seekAndReplay(host.currentIndex());
   }
-  if (status == StoreStatus::NoCard) {
-    problem(host, ui::kNoSdCard, Cue::Error);
-  } else if (status != StoreStatus::Ok) {
-    problem(host, kNoteSaveFailed, Cue::Error);
-  } else if (store.exportFailed()) {
+  if (store.exportFailed()) {
     host.showFooterNote(kNoteExportFailed, ui::kProblemNoteMs, true);
   }
 }

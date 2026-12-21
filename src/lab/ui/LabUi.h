@@ -34,6 +34,7 @@ constexpr int kNoticeActionY = 118;
 constexpr int kScaleBody = 2;
 constexpr int kScaleHeadline = 3;
 constexpr int kScaleDisplay = 4;
+constexpr int kTinyGlyphH = 7;     // glyph height per unit of scale
 
 // display.blend() alphas.
 constexpr uint8_t kAlphaStrong = 200;
@@ -46,6 +47,8 @@ constexpr uint32_t kProblemNoteMs = 2500;    // a problem note or notice
 constexpr uint32_t kHoldMs = 800;            // hold for a secondary command
 constexpr uint32_t kHoldShowMs = 200;        // the hold meter appears after this
 constexpr uint32_t kConfirmTimeoutMs = 6000; // "TAP TO <VERB> - SWIPE TO CANCEL" expires
+constexpr uint32_t kDegradedRotateMs = 4000; // several degraded warnings take turns
+constexpr uint32_t kFrameMs = 33;            // animation: 30 fps at most
 
 // The y of body row n (0..4).
 constexpr int bodyRowY(int row) { return kBodyRowY0 + row * kRowPitch; }

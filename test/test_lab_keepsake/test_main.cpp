@@ -1935,9 +1935,9 @@ void test_tiny_label_folds_latin1() {
   TEST_ASSERT_EQUAL_STRING("AACEEIINOOOUUY", label);
   tinyLabel("Stra\xDF" "e", label, sizeof(label));
   TEST_ASSERT_EQUAL_STRING("STRASSE", label);
-  // Outside the tiny glyph set: one '?' each (the house style bans these).
+  // The font's apostrophe stays; anything else it lacks is one '?' each.
   tinyLabel("it's a=b @[x]|$^~{}", label, sizeof(label));
-  TEST_ASSERT_EQUAL_STRING("IT?S A?B ??X???????", label);
+  TEST_ASSERT_EQUAL_STRING("IT'S A?B ??X???????", label);
   tinyLabel("\xC6\xE6", label, sizeof(label));  // ae ligature: not in the table
   TEST_ASSERT_EQUAL_STRING("??", label);
   // Never longer than the buffer, even when a fold grows (sharp s to SS).

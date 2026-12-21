@@ -14,7 +14,6 @@ namespace {
 
 constexpr int kSourceGapPx = 10;
 constexpr int kEdgeMarginPx = 2;
-constexpr int kTinyGlyphHeightPx = 7;  // the 5x7 font, per unit of scale
 
 }  // namespace
 
@@ -93,7 +92,7 @@ void KeepsakeFace::draw(Host &host) {
     source = display.canvasFitTinyText(tinyString((String("- ") + quote.source).c_str()), textWidth,
                                        ui::kScaleBody);
   }
-  const int sourceHeight = source.isEmpty() ? 0 : kSourceGapPx + kTinyGlyphHeightPx * ui::kScaleBody;
+  const int sourceHeight = source.isEmpty() ? 0 : kSourceGapPx + ui::kTinyGlyphH * ui::kScaleBody;
   const int total = block.height + sourceHeight;
 
   // A small random offset per quote, kept on screen.

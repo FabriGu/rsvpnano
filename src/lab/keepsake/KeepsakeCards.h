@@ -34,12 +34,15 @@ class KeepsakeCards {
   const KeepRecord &record() const { return buffers_->record; }
   const char *text() const { return buffers_->cardText; }  // cut to kCardMaxWords
   ReturnPoint &point() { return buffers_->point; }
+  // Where a jump builds its new point, so point() still holds the old one.
+  ReturnPoint &nextPoint() { return buffers_->nextPoint; }
 
  private:
   struct Buffers {
     KeepRecord record;
     char cardText[kMaxTextBytes];
     ReturnPoint point;  // as stored in preferences
+    ReturnPoint nextPoint;
   };
 
   Buffers *buffers_ = nullptr;

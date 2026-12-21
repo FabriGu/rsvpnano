@@ -87,14 +87,14 @@ class KeepsakeDeck final : public Mode {
       if (held >= ui::kHoldMs) {
         holdFired_ = true;
         onHold(d);
-      } else if (deletable() && held >= ui::kHoldShowMs && nowMs - lastHoldPaintMs_ >= kHoldRepaintMs) {
+      } else if (deletable() && held >= ui::kHoldShowMs && nowMs - lastHoldPaintMs_ >= ui::kFrameMs) {
         lastHoldPaintMs_ = nowMs;  // the meter: footer band only, 30 fps at most
         holdShown_ = true;
         paintFooter(d, static_cast<float>(held - ui::kHoldShowMs) / (ui::kHoldMs - ui::kHoldShowMs));
       }
     }
     if (canvasScreen() && headerStatus(nowMs) != shownStatus_) {
-      drawDeckHeader(d, frame());  // the two warnings take turns, silently
+      drawDeckHeader(d, frame(true));  // the two warnings take turns, silently
       d.canvasFlushBand(0, ui::kHeaderBottom);
     }
   }
@@ -105,7 +105,7 @@ class KeepsakeDeck final : public Mode {
       optionList_.render(d);
       return;
     }
-    drawDeck(d, frame());
+    drawDeck(d, frame(true));
     d.canvasFlush();
   }
 
@@ -179,18 +179,22 @@ class KeepsakeDeck final : public Mode {
     cards_.reload(prefs);
   }
 
-  String headerStatus(uint32_t nowMs) const {
+  // One of a fixed set of strings, compared by pointer: no String per loop.
+  const char *headerStatus(uint32_t nowMs) const {
     const bool noSpeaker = soundOn_ && (!speakerOk_ || KeepsakeCapture::speakerMissing());
-    if (!sensorOk_ && noSpeaker) return (nowMs / kHeaderRotateMs) % 2 == 0 ? text::kNoSensor : text::kNoSpeaker;
+    if (!sensorOk_ && noSpeaker) return (nowMs / ui::kDegradedRotateMs) % 2 == 0 ? text::kNoSensor : text::kNoSpeaker;
     if (!sensorOk_) return text::kNoSensor;
     if (noSpeaker) return text::kNoSpeaker;
-    return captureOn_ ? "" : text::kCaptureOff;
+    return captureOn_ ? kNoStatus : text::kCaptureOff;
   }
 
-  DeckFrame frame() {
+  // header: the frame will draw the header, so its status is now the one shown.
+  DeckFrame frame(bool header = false) {
     DeckFrame f;
-    f.status = shownStatus_ = headerStatus(millis());
-    f.statusUrgent = f.status != text::kCaptureOff;
+    const char *status = headerStatus(millis());
+    if (header) shownStatus_ = status;
+    f.status = status;
+    f.statusUrgent = status != text::kCaptureOff;
     f.card = cards_.index();
     f.count = cards_.count();
     f.note = confirming_ ? String(cards_.kind() == CardKind::Return ? text::kPromptForget : text::kPromptDelete)
@@ -256,7 +260,7 @@ class KeepsakeDeck final : public Mode {
     confirming_ = on;
     confirmSinceMs_ = millis();
     note_.clear();
-    drawDeck(d, frame());
+    drawDeck(d, frame(true));
     d.canvasFlush();
     guard_.screenChanged(millis());
   }
@@ -319,13 +323,18 @@ class KeepsakeDeck final : public Mode {
     if (keep.bookPath[0] == '\0') return say(host, text::kNoBook, NoteTone::Accent, Cue::Refused);
     char firstWord[kFirstWordBytes];
     firstQuoteWord(keep.text, firstWord, sizeof(firstWord));
+    // point() keeps the old way back, to put back if the jump goes nowhere.
     bool stored = false;
-    if (!storeJumpPoint(host, keep, cards_.point(), stored)) {
+    if (!storeJumpPoint(host, keep, cards_.nextPoint(), stored)) {
       return say(host, text::kPointNotSaved, NoteTone::Accent, Cue::Error);
     }
     OpenResult result;
     if (open(host, keep.bookPath, keep.wordIndex, firstWord, result)) return;
-    cards_.setIndex(cards_.index() + (stored && !cards_.hasReturn() ? 1 : 0));  // this keep, behind the new Return card
+    if (stored && cards_.hasReturn()) {
+      saveReturnPoint(host.prefs(), cards_.point());  // NOTHING MOVED, the way back included
+    } else if (stored) {
+      clearReturnPoint(host.prefs());
+    }
     refresh(host);
     say(host, result == OpenResult::BookNotFound ? text::kJumpGone : text::kJumpChanged, NoteTone::Accent,
         Cue::Error, true);
@@ -353,7 +362,8 @@ class KeepsakeDeck final : public Mode {
   core::TouchTracker tracker_;
   core::TapGuard guard_;
   FooterNote note_;
-  String shownStatus_;
+  static constexpr const char *kNoStatus = "";  // the battery label
+  const char *shownStatus_ = kNoStatus;
   StoreStatus status_ = StoreStatus::Ok;
   uint32_t confirmSinceMs_ = 0;
   uint32_t lastHoldPaintMs_ = 0;
