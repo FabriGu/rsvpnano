@@ -1,6 +1,8 @@
 #include "lab/lightbrush/core/Patterns.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 #include "lab/core/Rng.h"
 
@@ -17,11 +19,9 @@ constexpr float kCometHotHue = 50.0f;          // yellow-white near the head
 constexpr float kCometColdHue = 5.0f;          // deep red at the far end
 constexpr uint16_t kCometHalo = rgb565(160, 200, 255);
 
-int clampColumns(int columns) {
-  return columns < 1 ? 1 : (columns > kMaxStripColumns ? kMaxStripColumns : columns);
-}
+int clampColumns(int columns) { return std::clamp(columns, 1, kMaxStripColumns); }
 
-float clamp01(float value) { return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value); }
+float clamp01(float value) { return std::clamp(value, 0.0f, 1.0f); }
 
 }  // namespace
 
@@ -54,14 +54,7 @@ uint16_t scaleColor(uint16_t color, float brightness) {
   return static_cast<uint16_t>((r << 11) | (g << 5) | b);
 }
 
-uint8_t luma(uint16_t color) {
-  const unsigned r = ((color >> 11) & 0x1F) * 255u / 31u;
-  const unsigned g = ((color >> 5) & 0x3F) * 255u / 63u;
-  const unsigned b = (color & 0x1F) * 255u / 31u;
-  return static_cast<uint8_t>((r * 3u + g * 6u + b) / 10u);
-}
-
-void colourByColumn(Strip &strip) {
+void colorByColumn(Strip &strip) {
   for (int column = 0; column < strip.columns; ++column) {
     const uint16_t hue = hueColor(360.0f * static_cast<float>(column) / static_cast<float>(strip.columns));
     for (int row = 0; row < kStripRows; ++row) {
@@ -112,7 +105,7 @@ void makeComet(Strip &out, uint32_t seed, int columns) {
   // Head: a white core with a pale halo.
   for (int column = headStart; column < out.columns; ++column) {
     for (int row = 0; row < kStripRows; ++row) {
-      const int offset = row > kCometCenterRow ? row - kCometCenterRow : kCometCenterRow - row;
+      const int offset = std::abs(row - kCometCenterRow);
       if (offset <= 1) {
         out.cells[column][row] = kWhite;
       } else if (offset == 2) {
@@ -142,6 +135,21 @@ void makeTestCard(Strip &out, int columns) {
       }
     }
     cell[0] = kTestCardTop;
+  }
+}
+
+void buildStrip(Source source, const char *text, bool rainbow, GlyphFn glyphs, uint32_t seed, Strip &out) {
+  switch (source) {
+    case Source::Rainbow: makeRainbow(out); return;
+    case Source::Comet: makeComet(out, seed); return;
+    case Source::TestCard: makeTestCard(out); return;
+    case Source::Text:
+    default:
+      rasterizeText(text, glyphs, kWhite, out);
+      if (rainbow) {
+        colorByColumn(out);
+      }
+      return;
   }
 }
 

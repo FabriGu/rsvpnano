@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "lab/lightbrush/core/LightBrushTuning.h"
+#include "lab/lightbrush/core/SweepTracker.h"
 
 namespace lab::lightbrush {
 
@@ -29,12 +30,17 @@ class ColumnPacer {
     flushUs_ = flushUs;
   }
 
-  uint32_t lastFlushUs() const { return flushUs_; }
-
  private:
   bool hasShown_ = false;
   uint32_t lastStartUs_ = 0;
   uint32_t flushUs_ = 0;
 };
+
+// The one redraw rule, shared by the mode and the host simulator: redraw when
+// the slit should show something else and the pacer allows it.
+inline bool redrawDue(const SlitCommand &cmd, const SlitCommand &onSlit, const ColumnPacer &pacer,
+                      uint32_t nowUs) {
+  return cmd != onSlit && pacer.due(nowUs);
+}
 
 }  // namespace lab::lightbrush

@@ -10,7 +10,7 @@ void Settings::load(Preferences &prefs) {
   // isKey first: getString on a missing key logs an NVS error every time.
   if (prefs.isKey(kPrefText)) {
     char clean[kMaxTextChars + 1];
-    if (normaliseText(prefs.getString(kPrefText, kDefaultText).c_str(), clean, sizeof(clean)) > 0) {
+    if (normalizeText(prefs.getString(kPrefText, kDefaultText).c_str(), clean, sizeof(clean)) > 0) {
       text = clean;
     }
   }
@@ -22,12 +22,15 @@ void Settings::load(Preferences &prefs) {
   if (storedPace < static_cast<uint8_t>(Pace::Count)) {
     pace = static_cast<Pace>(storedPace);
   }
-  slitMid = prefs.getUChar(kPrefSlit, 0) == 1;
-  sweepWide = prefs.getUChar(kPrefSweep, 0) == 1;
-  rainbow = prefs.getUChar(kPrefColour, 0) == 1;
+  const uint8_t storedLatency = prefs.getUChar(kPrefLatency, kLatencyDefaultIndex);
+  if (storedLatency < kLatencyStepCount) {
+    latencyIndex = storedLatency;
+  }
+  rainbow = prefs.getBool(kPrefColor, false);
+  slitMid = prefs.getBool(kPrefSlit, false);
+  wide = prefs.getBool(kPrefWide, false);
   mirror = prefs.getBool(kPrefMirror, false);
   flip = prefs.getBool(kPrefFlip, false);
-  grip = prefs.getBool(kPrefGrip, true);
 }
 
 bool saveText(Preferences &prefs, const String &text) {
@@ -54,24 +57,24 @@ bool saveFlag(Preferences &prefs, const char *key, bool value) {
   return true;
 }
 
-const char *sourceLabel(Source source) {
-  switch (source) {
-    case Source::BookLine: return "Book line";
-    case Source::Rainbow: return "Rainbow";
-    case Source::Comet: return "Comet";
-    case Source::TestCard: return "Test card";
-    case Source::Text:
-    default: return "Text";
+TextResult applyText(Settings &settings, Preferences &prefs, const String &value) {
+  char clean[kMaxTextChars + 1];
+  if (normalizeText(value.c_str(), clean, sizeof(clean)) == 0) {
+    return TextResult::Empty;
   }
+  settings.text = clean;
+  bool saved = saveText(prefs, settings.text);
+  if (settings.source != Source::Text) {
+    settings.source = Source::Text;
+    saved = saveChoice(prefs, kPrefSource, static_cast<uint8_t>(settings.source)) && saved;
+  }
+  return saved ? TextResult::Saved : TextResult::NotSaved;
 }
 
-const char *paceLabel(Pace pace) {
-  switch (pace) {
-    case Pace::Timed3: return "Timed 3 s";
-    case Pace::Timed6: return "Timed 6 s";
-    case Pace::Gyro:
-    default: return "Gyro";
-  }
+bool stepSource(Settings &settings, Preferences &prefs, int step) {
+  const int count = static_cast<int>(Source::Count);
+  settings.source = static_cast<Source>((static_cast<int>(settings.source) + step % count + count) % count);
+  return saveChoice(prefs, kPrefSource, static_cast<uint8_t>(settings.source));
 }
 
 }  // namespace lab::lightbrush
