@@ -40,8 +40,10 @@ class DisplayManager {
     bool showChapter;
     bool showProgress;
     bool showPreviousSentenceHint;
-    // The status slot holds a note (Lab footer note): drawn in the word colour.
+    // The status slot holds a note (Lab footer note): drawn in the word colour,
+    // or in the focus colour when it reports a problem.
     bool statusIsNote = false;
+    bool statusIsUrgent = false;
   };
 
   struct LibraryItem {

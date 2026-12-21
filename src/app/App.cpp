@@ -1839,6 +1839,7 @@ DisplayManager::ReaderChrome App::readerChrome() const {
     if (labFooterNoteActive()) {
         chrome.showProgress = true;  // the note is drawn in the footer status slot
         chrome.statusIsNote = true;  // in ink, not footer grey, so it reads as feedback
+        chrome.statusIsUrgent = labFooterNoteUrgent_;  // a problem: accent
     }
 #endif
     chrome.showPreviousSentenceHint = !contextViewVisible_ || scrollModeEnabled();

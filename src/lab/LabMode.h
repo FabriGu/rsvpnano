@@ -155,8 +155,9 @@ class ReaderHookHost {
 
   // Jumps to a word and restarts word timing there, then repaints.
   virtual void seekAndReplay(size_t index) = 0;
-  // Replaces the reader footer status for durationMs (shown even while playing).
-  virtual void showFooterNote(const String &text, uint32_t durationMs) = 0;
+  // Replaces the reader footer status for durationMs (shown even while playing),
+  // in ink; urgent (a problem) in accent.
+  virtual void showFooterNote(const String &text, uint32_t durationMs, bool urgent = false) = 0;
   // Drops the touch in progress so a finger on the glass cannot scrub or change
   // WPM. Hold-to-play keeps playing.
   virtual void cancelTouch() = 0;

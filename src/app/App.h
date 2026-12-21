@@ -657,6 +657,7 @@ private:
     bool labLeaveToReaderRequested_ = false;
     bool labForceRender_ = false;
     bool labFooterNoteVisible_ = false;
+    bool labFooterNoteUrgent_ = false;  // a problem note: accent, not ink
     bool labAutoOpenChecked_ = false;
     bool labAutoOpenAwaitingPrompt_ = false;  // deferred behind the boot-time update prompt
     bool labStandbyFaceActive_ = false;
